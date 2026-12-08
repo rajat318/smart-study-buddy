@@ -1,46 +1,90 @@
-import React, { useState } from 'react';
-import { 
-  X, 
-  Calendar, 
-  Sparkles, 
-  CheckCircle2, 
-  Clock, 
-  BookOpen, 
-  Target, 
-  Loader2 
-} from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Calendar, Sparkles, CheckCircle2, Loader2 } from 'lucide-react';
+import { Degree, Specialization, StudyPlan, Subject } from '../types';
 
 interface AiStudyPlannerModalProps {
   activeSemester: number;
+  selectedDegree?: Degree;
+  selectedSpecialization?: Specialization;
+  allSubjects?: Subject[];
   onClose: () => void;
+}
+
+interface PlanWeekDisplay {
+  weekNumber: number;
+  focusArea: string;
+  dailyGoal: string;
+  revisionSession?: string;
+  practiceSession?: string;
+  topicsToCover: string[];
 }
 
 export const AiStudyPlannerModal: React.FC<AiStudyPlannerModalProps> = ({
   activeSemester,
+  selectedDegree,
+  selectedSpecialization,
+  allSubjects = [],
   onClose
 }) => {
+  const totalSemesters = selectedDegree?.totalSemesters || 8;
+  const degreeLabel = selectedDegree?.shortName || 'University';
+
+  const defaultSemSubjects = allSubjects
+    .filter((s) => s.semester === activeSemester)
+    .map((s) => s.name)
+    .slice(0, 3)
+    .join(', ');
+
   const [semester, setSemester] = useState<number>(activeSemester);
-  const [targetExamDate, setTargetExamDate] = useState<string>('Mid-Term Semester Exams');
-  const [weakSubjects, setWeakSubjects] = useState<string>('Data Structures, DBMS Normalization');
+  const [targetExamDate, setTargetExamDate] = useState<string>('End-Semester Exams (Next 4 Weeks)');
+  const [weakSubjects, setWeakSubjects] = useState<string>(defaultSemSubjects || 'Core Semester Subjects');
   const [dailyHours, setDailyHours] = useState<number>(3);
 
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [plan, setPlan] = useState<{ planGoal: string; weeks: PlanWeekDisplay[] } | null>(null);
+  const [savedPlans, setSavedPlans] = useState<StudyPlan[]>([]);
 
-  const [plan, setPlan] = useState<{
-    planGoal: string;
-    weeks: { weekNumber: number; focusArea: string; dailyGoal: string; topicsToCover: string[] }[];
-  } | null>(null);
+  const getToken = () => {
+    try {
+      return JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || '';
+    } catch {
+      return '';
+    }
+  };
+
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return;
+    fetch('/api/study-plans', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((res) => (res.ok ? res.json() : { plans: [] }))
+      .then((data) => {
+        if (Array.isArray(data.plans)) setSavedPlans(data.plans.slice(0, 4));
+      })
+      .catch(() => {});
+  }, []);
+
+  const semesterSubjects = allSubjects.filter((s) => s.semester === semester);
 
   const handleGeneratePlan = async () => {
+    if (loading) return;
     setLoading(true);
     setError(null);
 
     try {
+      const token = getToken();
       const res = await fetch('/api/ai/generate-study-plan', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
         body: JSON.stringify({
+          degreeId: selectedDegree?.id,
+          degreeName: selectedDegree?.name || 'University Program',
+          specialization: selectedSpecialization?.name,
           semester,
           targetExamDate,
           weakSubjects,
@@ -52,8 +96,14 @@ export const AiStudyPlannerModal: React.FC<AiStudyPlannerModalProps> = ({
       if (!res.ok) {
         throw new Error(data.error || 'Failed to generate study timetable.');
       }
+      if (!data.plan?.planGoal || !Array.isArray(data.plan?.weeks)) {
+        throw new Error('Generated study plan returned invalid data.');
+      }
 
       setPlan(data.plan);
+      if (data.savedPlan) {
+        setSavedPlans((prev) => [data.savedPlan, ...prev].slice(0, 4));
+      }
     } catch (err: any) {
       setError(err.message || 'Error generating study timetable via AI.');
     } finally {
@@ -62,145 +112,215 @@ export const AiStudyPlannerModal: React.FC<AiStudyPlannerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white border border-slate-200/80 rounded-3xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 text-slate-900">
-        
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white text-slate-900 shadow-2xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100">
         {/* Header */}
-        <div className="p-6 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-white">
+        <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 p-6 text-white">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 flex items-center justify-center">
-              <Calendar className="w-5 h-5 text-indigo-300" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-indigo-500/30 bg-indigo-500/20 text-indigo-300">
+              <Calendar className="h-5 w-5 text-indigo-300" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-white">
-                Personalized AI Study Schedule
-              </h2>
+              <h2 className="text-lg font-bold text-white">Personalized AI Study Schedule</h2>
               <p className="text-xs text-slate-300">
-                Creates a 4-week exam revision timetable tailored for your BCA semester
+                4-week study, revision & practice plan tailored for {degreeLabel} Semester {semester}
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white"
+            aria-label="Close study planner"
+            className="rounded-xl bg-white/10 p-2 text-slate-300 hover:bg-white/20 hover:text-white"
           >
-            <X className="w-5 h-5" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
-          
+        <div className="flex-1 space-y-6 overflow-y-auto p-6">
           {error && (
-            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
               {error}
             </div>
           )}
 
           {!plan && (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    BCA Semester
+                  <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {degreeLabel} Semester
                   </label>
                   <select
                     value={semester}
-                    onChange={(e) => setSemester(Number(e.target.value))}
-                    className="w-full bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 text-xs text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    onChange={(e) => {
+                      const nextSem = Number(e.target.value);
+                      setSemester(nextSem);
+                      const nextSubs = allSubjects
+                        .filter((s) => s.semester === nextSem)
+                        .map((s) => s.name)
+                        .slice(0, 3)
+                        .join(', ');
+                      if (nextSubs) setWeakSubjects(nextSubs);
+                    }}
+                    className="w-full rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   >
-                    {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
-                      <option key={s} value={s}>Semester {s} {s >= 7 ? '(Honours)' : ''}</option>
+                    {Array.from({ length: totalSemesters }, (_, i) => i + 1).map((s) => (
+                      <option key={s} value={s}>
+                        Semester {s}
+                      </option>
                     ))}
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     Daily Study Time
                   </label>
                   <select
                     value={dailyHours}
                     onChange={(e) => setDailyHours(Number(e.target.value))}
-                    className="w-full bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 text-xs text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   >
                     <option value={2}>2 Hours / day</option>
                     <option value={3}>3 Hours / day (Recommended)</option>
                     <option value={5}>5 Hours / day (Intensive)</option>
+                    <option value={8}>8 Hours / day (Exam Sprint)</option>
                   </select>
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  Focus / Weak Subjects
+                <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Focus / Priority Subjects
                 </label>
                 <input
                   type="text"
                   value={weakSubjects}
                   onChange={(e) => setWeakSubjects(e.target.value)}
-                  placeholder="e.g. C Pointers, DBMS Normalization, OS Scheduling"
-                  className="w-full bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 text-xs text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  placeholder="Enter subjects or select chips below"
+                  className="w-full rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
+                {semesterSubjects.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {semesterSubjects.map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() =>
+                          setWeakSubjects((prev) =>
+                            prev.includes(sub.name) ? prev : prev ? `${prev}, ${sub.name}` : sub.name
+                          )
+                        }
+                        className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      >
+                        + {sub.code}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  Target Exam Goal
+                <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Target Exam Date / Goal
                 </label>
                 <input
                   type="text"
                   value={targetExamDate}
                   onChange={(e) => setTargetExamDate(e.target.value)}
-                  placeholder="e.g. End Semester Theory & Lab Viva"
-                  className="w-full bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 text-xs text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  placeholder="e.g. Dec 2026 End-Semester Exams"
+                  className="w-full rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
               </div>
 
               <button
+                type="button"
                 disabled={loading}
                 onClick={handleGeneratePlan}
-                className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50 mt-4"
+                className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 py-3.5 text-sm font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
               >
                 {loading ? (
                   <>
-                    <Loader2 className="w-4 h-4 animate-spin text-white" />
-                    <span>Gemini AI is generating your 4-week study timetable...</span>
+                    <Loader2 className="h-4 w-4 animate-spin text-white" />
+                    <span>Gemini AI is building your 4-week study timetable...</span>
                   </>
                 ) : (
                   <>
-                    <Sparkles className="w-4 h-4 text-amber-300" />
+                    <Sparkles className="h-4 w-4 text-amber-300" />
                     <span>Generate 4-Week Study Timetable</span>
                   </>
                 )}
               </button>
+
+              {savedPlans.length > 0 && (
+                <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Saved Study Plans (MongoDB)
+                  </span>
+                  <div className="space-y-2">
+                    {savedPlans.map((sp) => (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        onClick={() => setPlan({ planGoal: sp.goal, weeks: sp.weeks })}
+                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left text-xs transition hover:bg-indigo-50 dark:border-slate-800 dark:bg-slate-800/70 dark:hover:bg-slate-800"
+                      >
+                        <span className="truncate font-bold text-slate-800 dark:text-white">{sp.goal}</span>
+                        <span className="shrink-0 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                          Sem {sp.semester} · View →
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           {plan && (
             <div className="space-y-6">
-              <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200/80 text-indigo-900 text-xs leading-relaxed">
-                <span className="font-bold block mb-1 text-indigo-950">🎯 Strategy Goal:</span>
+              <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50 p-4 text-xs leading-relaxed text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200">
+                <span className="mb-1 block font-bold text-indigo-950 dark:text-indigo-100">Strategy Goal:</span>
                 {plan.planGoal}
               </div>
 
               <div className="space-y-4">
                 {plan.weeks.map((week) => (
-                  <div key={week.weekNumber} className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-indigo-700 uppercase tracking-wider">
+                  <div
+                    key={week.weekNumber}
+                    className="space-y-2 rounded-2xl border border-slate-200/80 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/60"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
                         Week {week.weekNumber}: {week.focusArea}
                       </span>
-                      <span className="text-[10px] font-semibold text-slate-700 bg-white border border-slate-200 px-2 py-0.5 rounded">
-                        Daily Goal: {week.dailyGoal}
+                      <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                        Daily: {week.dailyGoal}
                       </span>
                     </div>
 
+                    {(week.revisionSession || week.practiceSession) && (
+                      <div className="grid grid-cols-1 gap-2 pt-1 text-[11px] sm:grid-cols-2">
+                        {week.revisionSession && (
+                          <div className="rounded-xl bg-amber-50 p-2 text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                            <strong>Revision:</strong> {week.revisionSession}
+                          </div>
+                        )}
+                        {week.practiceSession && (
+                          <div className="rounded-xl bg-emerald-50 p-2 text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
+                            <strong>Practice:</strong> {week.practiceSession}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="space-y-1 pt-1">
                       {week.topicsToCover.map((topic, idx) => (
-                        <div key={idx} className="flex items-center gap-2 text-xs text-slate-700 font-medium">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <div key={idx} className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
                           <span>{topic}</span>
                         </div>
                       ))}
@@ -209,19 +329,18 @@ export const AiStudyPlannerModal: React.FC<AiStudyPlannerModalProps> = ({
                 ))}
               </div>
 
-              <div className="pt-2 flex justify-end">
+              <div className="flex justify-end pt-2">
                 <button
+                  type="button"
                   onClick={() => setPlan(null)}
-                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-indigo-700 border border-slate-200/80"
+                  className="rounded-xl border border-slate-200/80 bg-slate-100 px-4 py-2 text-xs font-bold text-indigo-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-indigo-300"
                 >
                   Create New Schedule
                 </button>
               </div>
             </div>
           )}
-
         </div>
-
       </div>
     </div>
   );

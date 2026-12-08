@@ -78,6 +78,7 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
 
   // AI Cover Letter Generator State
   const [isGeneratingCoverLetter, setIsGeneratingCoverLetter] = useState<boolean>(false);
+  const [coverLetterError, setCoverLetterError] = useState<string | null>(null);
   const [coverLetterForm, setCoverLetterForm] = useState({
     targetCompany: '',
     targetRole: '',
@@ -87,6 +88,15 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
   });
   const [generatedLetter, setGeneratedLetter] = useState<CoverLetterResponse | null>(null);
   const [copiedSection, setCopiedSection] = useState<'email' | 'letter' | null>(null);
+
+  const getAuthHeaders = (): Record<string, string> => {
+    try {
+      const token = JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || '';
+      return token ? { Authorization: `Bearer ${token}` } : {};
+    } catch {
+      return {};
+    }
+  };
 
   // Fetch backend data
   useEffect(() => {
@@ -99,14 +109,20 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
       })
       .catch((err) => console.log('Using local internships:', err));
 
-    fetch('/api/internships/applications')
-      .then((res) => res.json())
+    const authHeaders = getAuthHeaders();
+    if (!authHeaders.Authorization) {
+      setApplications([]);
+      return;
+    }
+
+    fetch('/api/internships/applications', { headers: authHeaders })
+      .then((res) => (res.ok ? res.json() : { applications: [] }))
       .then((data) => {
         if (data.applications && Array.isArray(data.applications)) {
           setApplications(data.applications);
         }
       })
-      .catch((err) => console.log('Using local applications:', err));
+      .catch(() => {});
   }, []);
 
   // Sync degreeFilter with selectedDegree if valid
@@ -136,7 +152,7 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
     try {
       const res = await fetch('/api/internships/applications', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({
           ...newAppForm,
           degreeCategory: degreeFilter
@@ -176,7 +192,7 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
     try {
       await fetch(`/api/internships/applications/${appId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ status: newStatus })
       });
     } catch (err) {
@@ -188,7 +204,10 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
   const handleDeleteApplication = async (appId: string) => {
     setApplications(applications.filter((a) => a.id !== appId));
     try {
-      await fetch(`/api/internships/applications/${appId}`, { method: 'DELETE' });
+      await fetch(`/api/internships/applications/${appId}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
     } catch (err) {
       console.error(err);
     }
@@ -216,7 +235,7 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
     try {
       await fetch('/api/internships/applications', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify(newApp)
       });
     } catch (err) {
@@ -227,9 +246,10 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
   // Generate AI Cover Letter & Cold Email
   const handleGenerateCoverLetter = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!coverLetterForm.targetCompany || !coverLetterForm.targetRole) return;
+    if (!coverLetterForm.targetCompany || !coverLetterForm.targetRole || isGeneratingCoverLetter) return;
 
     setIsGeneratingCoverLetter(true);
+    setCoverLetterError(null);
     setGeneratedLetter(null);
 
     try {
@@ -248,11 +268,14 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
       });
 
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to draft AI cover letter.');
+      }
       if (data.coverLetterData) {
         setGeneratedLetter(data.coverLetterData);
       }
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setCoverLetterError(err.message || 'Unable to generate AI outreach assets.');
     } finally {
       setIsGeneratingCoverLetter(false);
     }
@@ -904,6 +927,11 @@ ${generatedLetter.keyHighlights.map((h) => `- ${h}`).join('\n')}
                 <Sparkles className={`w-4 h-4 ${isGeneratingCoverLetter ? 'animate-spin' : ''}`} />
                 <span>{isGeneratingCoverLetter ? 'Gemini AI Drafting...' : 'Generate Assets'}</span>
               </button>
+              {coverLetterError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                  {coverLetterError}
+                </div>
+              )}
             </form>
           </div>
 

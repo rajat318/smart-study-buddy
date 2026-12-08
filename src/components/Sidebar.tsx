@@ -18,8 +18,9 @@ import {
   Palette,
   Briefcase,
   Terminal,
-  ChevronRight
-  , Youtube
+  ChevronRight,
+  Youtube,
+  FileArchive
 } from 'lucide-react';
 import { Degree, Specialization } from '../types';
 
@@ -68,8 +69,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'coding-arena', label: 'Coding & Practice Arena', icon: Terminal, badge: 'Sandbox' },
     { id: 'internship-hub', label: 'Internships & Career Hub', icon: Briefcase, badge: 'Verified' },
     { id: 'ai-quiz', label: 'Adaptive AI Quiz Engine', icon: Sparkles, badge: 'MCQs' },
-    { id: 'notes-hub', label: 'Notes & Resources Hub', icon: FileText, badge: 'Verified' },
-    { id: 'resources', label: 'Hindi Video Playlists', icon: Youtube, badge: 'Hindi' },
+    { id: 'notes-hub', label: 'Notes & PDF Hub', icon: FileText, badge: 'PDFs' },
+    { id: 'pyq-hub', label: 'Previous Year Papers', icon: FileArchive, badge: 'PYQs' },
+    { id: 'resources', label: 'Learning Resources', icon: Youtube, badge: 'Library' },
     { id: 'ai-tutor', label: 'AI Academic Mentor & Tutor', icon: BrainCircuit, badge: 'Live 24/7' },
     { id: 'pomodoro', label: 'Focus Pomodoro', icon: Clock, badge: 'Audio' },
     { id: 'todos', label: 'Study To-Do Tracker', icon: CheckSquare, badge: 'Tasks' },
@@ -80,7 +82,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <>
       {isOpen && <button type="button" aria-label="Close navigation" onClick={onClose} className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-sm lg:hidden" />}
-      <aside className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col overflow-y-auto border-r border-slate-200 bg-white p-4 shadow-2xl transition-transform duration-200 dark:border-slate-800 dark:bg-slate-900 lg:sticky lg:top-16 lg:z-30 lg:h-[calc(100vh-4rem)] lg:w-64 lg:translate-x-0 lg:shadow-none ${isOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+      <aside className={`fixed inset-y-0 left-0 z-50 flex w-72 shrink-0 flex-col overflow-y-auto border-r border-slate-200 bg-white p-4 shadow-2xl transition-transform duration-200 dark:border-slate-800 dark:bg-slate-900 lg:static lg:z-30 lg:h-full lg:w-68 xl:w-72 lg:translate-x-0 lg:shadow-none ${isOpen ? 'translate-x-0' : '-translate-x-full'}`}>
       
       {/* Active Degree & Branch Context Banner */}
       <div 
@@ -148,13 +150,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setActiveTab(item.id);
                 onClose?.();
               }}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all gap-2 ${
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold transition-all gap-2 ${
                 isActive
                   ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/80 font-bold shadow-2xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 border border-transparent'
               }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0 pr-1">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-500 dark:text-slate-400'}`} />
                 <span className="truncate">{item.label}</span>
               </div>

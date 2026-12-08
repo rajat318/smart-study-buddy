@@ -87,9 +87,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 text-slate-900 dark:text-slate-100 shadow-xs transition-colors duration-200">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-        <div className="flex min-h-16 flex-wrap items-center justify-between gap-2 py-2 sm:gap-4 lg:flex-nowrap lg:py-0">
+    <header className="sticky top-0 z-40 shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 text-slate-900 dark:text-slate-100 shadow-xs transition-colors duration-200">
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8">
+        <div className="flex min-h-16 flex-wrap items-center justify-between gap-2 py-2 sm:gap-3 lg:flex-nowrap lg:py-0">
           
           {/* Brand Logo & Dynamic Degree Track Pill */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
@@ -103,13 +103,13 @@ export const Navbar: React.FC<NavbarProps> = ({
               <GraduationCap className="w-5 h-5 text-white" />
             </div>
             
-            <div>
+            <div className="hidden sm:block min-w-0">
               <div className="flex items-center gap-1.5 cursor-pointer" onClick={() => setActiveTab('curriculum')}>
-                <span className="font-extrabold text-sm sm:text-base tracking-tight text-slate-900 dark:text-white">
+                <span className="font-extrabold text-sm sm:text-base tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
                   Smart Study Buddy
                 </span>
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium hidden md:block">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium hidden xl:block truncate">
                 Multi-Degree AI Learning Platform
               </p>
             </div>
@@ -135,7 +135,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           {/* Search Bar */}
-          <div className="flex-1 max-w-md hidden lg:block">
+          <div className="flex-1 max-w-xs xl:max-w-md hidden lg:block min-w-0">
             <div className="relative">
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500" />
               <input

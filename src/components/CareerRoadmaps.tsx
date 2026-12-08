@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Compass, 
   Code2, 
@@ -23,11 +23,59 @@ export const CareerRoadmaps: React.FC<CareerRoadmapsProps> = ({ roadmaps }) => {
 
   const activeRoadmap = roadmaps.find((r) => r.id === selectedRoadmapId) || roadmaps[0];
 
+  const getToken = () => {
+    try {
+      return JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || '';
+    } catch {
+      return '';
+    }
+  };
+
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return;
+    fetch('/api/roadmaps/progress', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((res) => (res.ok ? res.json() : { progress: {} }))
+      .then((data) => {
+        const progressMap = data.progress as Record<string, string[]> | undefined;
+        if (!progressMap) return;
+        const nextChecked: Record<string, boolean> = {};
+        Object.values(progressMap).forEach((ids) => {
+          ids.forEach((id) => {
+            nextChecked[id] = true;
+          });
+        });
+        setCompletedMilestones(nextChecked);
+      })
+      .catch(() => {});
+  }, []);
+
   const toggleMilestone = (mId: string) => {
-    setCompletedMilestones((prev) => ({
-      ...prev,
-      [mId]: !prev[mId]
-    }));
+    const nextState = {
+      ...completedMilestones,
+      [mId]: !completedMilestones[mId]
+    };
+    setCompletedMilestones(nextState);
+
+    const token = getToken();
+    if (token && activeRoadmap) {
+      const completedMilestoneIds = activeRoadmap.milestones
+        .filter((m) => Boolean(nextState[m.id]))
+        .map((m) => m.id);
+      fetch('/api/roadmaps/progress', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          roadmapId: activeRoadmap.id,
+          completedMilestoneIds
+        })
+      }).catch(() => {});
+    }
   };
 
   const getIcon = (roleIcon: string) => {

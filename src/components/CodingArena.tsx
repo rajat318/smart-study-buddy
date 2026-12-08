@@ -69,6 +69,7 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
 
   // AI Assistant State
   const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [aiResponse, setAiResponse] = useState<AiCodeHelpResponse | null>(null);
   const [showHintIndex, setShowHintIndex] = useState<number | null>(null);
   const [submissionCelebration, setSubmissionCelebration] = useState<boolean>(false);
@@ -124,6 +125,15 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
+  const getAuthHeaders = (): Record<string, string> => {
+    try {
+      const token = JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || '';
+      return token ? { Authorization: `Bearer ${token}` } : {};
+    } catch {
+      return {};
+    }
+  };
+
   // Run Code (Runs against first sample testcases or custom stdin)
   const handleRunCode = async () => {
     setIsRunning(true);
@@ -141,7 +151,7 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
 
       const res = await fetch('/api/code/run', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify(payload)
       });
 
@@ -191,7 +201,7 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
 
       const res = await fetch('/api/code/run', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify(payload)
       });
 
@@ -211,7 +221,9 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
 
   // Call Gemini AI for Socratic Debugging, Complexity Analysis, or Hints
   const handleAiHelp = async (action: AiCodeHelpAction) => {
+    if (isAiLoading) return;
     setIsAiLoading(true);
+    setAiError(null);
     setActiveTab('ai-mentor');
 
     try {
@@ -230,11 +242,14 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
       });
 
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'AI coding assistant request failed.');
+      }
       if (data.aiHelp) {
         setAiResponse(data.aiHelp);
       }
     } catch (err: any) {
-      console.error(err);
+      setAiError(err.message || 'Unable to get AI coding assistance.');
     } finally {
       setIsAiLoading(false);
     }
@@ -875,9 +890,14 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                 </div>
               )}
 
-              {/* TAB 4: AI Code Mentor (Gemini 3.6 Flash) */}
+              {/* TAB 4: AI Code Mentor */}
               {activeTab === 'ai-mentor' && (
                 <div className="space-y-3">
+                  {aiError && (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
+                      {aiError}
+                    </div>
+                  )}
                   {isAiLoading ? (
                     <div className="py-8 text-center space-y-2">
                       <Sparkles className="w-8 h-8 text-indigo-600 animate-spin mx-auto" />
@@ -943,6 +963,12 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                           className="px-3 py-1.5 bg-slate-800 text-white rounded-xl text-xs font-bold hover:bg-slate-700 shadow-2xs"
                         >
                           Analyze Big-O
+                        </button>
+                        <button
+                          onClick={() => handleAiHelp('hint')}
+                          className="px-3 py-1.5 bg-amber-600 text-white rounded-xl text-xs font-bold hover:bg-amber-700 shadow-2xs"
+                        >
+                          Get Hint
                         </button>
                       </div>
                     </div>

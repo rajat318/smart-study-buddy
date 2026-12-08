@@ -17,7 +17,8 @@ import {
   Resource,
   Degree,
   Specialization,
-  DegreeId
+  DegreeId,
+  PyqPaper
 } from './types';
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
@@ -38,6 +39,8 @@ import { UniversalInternshipHub } from './components/UniversalInternshipHub';
 import { InternshipGuidanceHub } from './components/InternshipGuidanceHub';
 import { AdminPanel } from './components/AdminPanel';
 import { StudentResources } from './components/StudentResources';
+import { NotesHub } from './components/NotesHub';
+import { PyqHub } from './components/PyqHub';
 
 import { 
   Sparkles, 
@@ -59,52 +62,61 @@ interface AppProps {
   adminOnly?: boolean;
 }
 
-export default function App({ adminOnly = false }: AppProps) {
-  // Degree & Branch Curriculum Context
-  const [selectedDegree, setSelectedDegree] = useState<Degree>(SUPPORTED_DEGREES[0]); // B.Tech default
-  const [selectedSpecialization, setSelectedSpecialization] = useState<Specialization>(SUPPORTED_DEGREES[0].specializations[0]); // AI & ML default
-  const [activeSemester, setActiveSemester] = useState<number>(3);
-  const [isDegreeSelectorOpen, setIsDegreeSelectorOpen] = useState<boolean>(false);
+const getInitialAcademicContext = (u: User | null) => {
+  const degree = SUPPORTED_DEGREES.find((d) => d.id === u?.degreeId) || SUPPORTED_DEGREES[0];
+  const specialization =
+    degree.specializations.find((s) => s.id === u?.specializationId) ||
+    degree.specializations[0];
+  const rawSem = Number(u?.semester ?? u?.bcaSemester ?? 1);
+  const semester = Number.isFinite(rawSem)
+    ? Math.min(Math.max(1, rawSem), degree.totalSemesters)
+    : 1;
+  return { degree, specialization, semester };
+};
 
+export default function App({ adminOnly = false }: AppProps) {
   // App User State
   const [user, setUser] = useState<User | null>(() => {
     const storedUser = localStorage.getItem('smart-study-buddy-user');
-    return storedUser ? JSON.parse(storedUser) as User : null;
+    if (!storedUser) return null;
+    try {
+      return JSON.parse(storedUser) as User;
+    } catch {
+      localStorage.removeItem('smart-study-buddy-user');
+      return null;
+    }
   });
+
+  const initialAcademic = getInitialAcademicContext(user);
+
+  // Degree & Branch Curriculum Context initialized from authenticated student profile
+  const [selectedDegree, setSelectedDegree] = useState<Degree>(initialAcademic.degree);
+  const [selectedSpecialization, setSelectedSpecialization] = useState<Specialization>(initialAcademic.specialization);
+  const [activeSemester, setActiveSemester] = useState<number>(initialAcademic.semester);
+  const [isDegreeSelectorOpen, setIsDegreeSelectorOpen] = useState<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<string>(adminOnly ? 'admin' : 'curriculum');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   // Datasets from API Backend (initialized with master catalog)
-  const [semesters, setSemesters] = useState<Semester[]>(DEGREE_SEMESTERS['btech']);
+  const [semesters, setSemesters] = useState<Semester[]>(
+    DEGREE_SEMESTERS[initialAcademic.degree.id] || DEGREE_SEMESTERS['btech']
+  );
   const [subjects, setSubjects] = useState<Subject[]>(ALL_SUBJECTS);
   const [notes, setNotes] = useState<Note[]>(ALL_NOTES);
-  const [todos, setTodos] = useState<TodoItem[]>([
-    {
-      id: 'td-1',
-      userId: 'u-student-1',
-      title: 'Revise A* Heuristics & Search Space Complexity',
-      subject: 'Artificial Intelligence Principles',
-      dueDate: '2026-08-25',
-      priority: 'high',
-      completed: false
-    },
-    {
-      id: 'td-2',
-      userId: 'u-student-1',
-      title: 'Complete ROS 2 Node Publisher/Subscriber Lab',
-      subject: 'AI & Robotics Engineering',
-      dueDate: '2026-08-28',
-      priority: 'medium',
-      completed: true
-    }
-  ]);
+  const [pyqs, setPyqs] = useState<PyqPaper[]>([]);
+  const [notesLoading, setNotesLoading] = useState<boolean>(false);
+  const [notesError, setNotesError] = useState<string>('');
+  const [pyqsLoading, setPyqsLoading] = useState<boolean>(false);
+  const [pyqsError, setPyqsError] = useState<string>('');
+  const [todos, setTodos] = useState<TodoItem[]>([]);
   const [roadmaps, setRoadmaps] = useState<CareerRoadmap[]>(ALL_CAREER_ROADMAPS);
 
   // Modals state
   const [selectedSubject, setSelectedSubject] = useState<Subject | null>(null);
   const [selectedNote, setSelectedNote] = useState<Note | null>(null);
+  const [viewerIsPyq, setViewerIsPyq] = useState<boolean>(false);
 
   const [isAiQuizOpen, setIsAiQuizOpen] = useState<boolean>(false);
   const [isAiSummarizerOpen, setIsAiSummarizerOpen] = useState<boolean>(false);
@@ -114,127 +126,253 @@ export default function App({ adminOnly = false }: AppProps) {
 
   // Note Summarizer Initial Data
   const [summarizerText, setSummarizerText] = useState<string>('');
+  const [summarizerNoteUrl, setSummarizerNoteUrl] = useState<string>('');
   const [summarizerSubject, setSummarizerSubject] = useState<string>('Artificial Intelligence');
   const [summarizerTopic, setSummarizerTopic] = useState<string>('A* Search Algorithm');
 
-  // Fetch and sync curriculum data when Degree or Branch changes
+  // Sync authenticated student profile with backend on mount
   useEffect(() => {
+    if (!user?.token) return;
+    let cancelled = false;
+    fetch('/api/auth/me', {
+      headers: { Authorization: `Bearer ${user.token}` }
+    })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403) {
+          localStorage.removeItem('smart-study-buddy-user');
+          setUser(null);
+          window.location.assign('/login');
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as { user?: User };
+        if (data.user) {
+          const syncedUser: User = { ...data.user, token: user.token };
+          localStorage.setItem('smart-study-buddy-user', JSON.stringify(syncedUser));
+          setUser(syncedUser);
+          const nextContext = getInitialAcademicContext(syncedUser);
+          setSelectedDegree(nextContext.degree);
+          setSelectedSpecialization(nextContext.specialization);
+          setActiveSemester(nextContext.semester);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const fetchCurriculumAndMaterials = () => {
     const curSemesters = DEGREE_SEMESTERS[selectedDegree.id] || DEGREE_SEMESTERS['btech'];
     setSemesters(curSemesters);
 
+    setNotesLoading(true);
+    setNotesError('');
     fetch(`/api/curriculum/subjects?degree=${selectedDegree.id}&specialization=${selectedSpecialization?.id || 'all'}`)
-      .then((res) => res.json())
-      .then((data) => {
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load curriculum & notes.');
         if (data.subjects) setSubjects(data.subjects);
         if (data.notes) setNotes(data.notes);
       })
-      .catch(() => {
-        // Fallback to local catalog if API is offline
+      .catch((err: any) => {
+        setNotesError(err.message || 'Unable to sync study notes.');
         const filteredSubs = ALL_SUBJECTS.filter((s) => s.degreeId === selectedDegree.id);
         setSubjects(filteredSubs.length > 0 ? filteredSubs : ALL_SUBJECTS);
-      });
+      })
+      .finally(() => setNotesLoading(false));
+
+    setPyqsLoading(true);
+    setPyqsError('');
+    fetch(`/api/pyqs?degree=${selectedDegree.id}&specialization=${selectedSpecialization?.id || 'all'}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load question papers.');
+        setPyqs(data.pyqs || []);
+      })
+      .catch((err: any) => {
+        setPyqsError(err.message || 'Unable to load previous year question papers.');
+        setPyqs([]);
+      })
+      .finally(() => setPyqsLoading(false));
 
     // Update career roadmaps matching degree
     const matchedRoadmaps = ALL_CAREER_ROADMAPS.filter((r) => !r.degreeId || r.degreeId === selectedDegree.id);
     setRoadmaps(matchedRoadmaps.length > 0 ? matchedRoadmaps : ALL_CAREER_ROADMAPS);
+  };
+
+  // Fetch and sync curriculum, notes, and PYQs when Degree or Branch changes
+  useEffect(() => {
+    fetchCurriculumAndMaterials();
   }, [selectedDegree, selectedSpecialization]);
 
-  // Initial Todos Fetch
+  const handleOpenPyqPreview = (paper: PyqPaper) => {
+    const mapped: Note = {
+      id: paper.id,
+      title: paper.title,
+      subjectId: paper.subjectId,
+      subjectName: paper.subjectName,
+      degreeId: paper.degreeId,
+      specializationId: paper.specializationId,
+      semester: paper.semester,
+      module: `${paper.examYear} · ${paper.examType}`,
+      topic: `${paper.examYear} ${paper.examType} Exam Paper`,
+      content: '',
+      fileType: 'pdf',
+      fileSize: paper.fileSize,
+      likes: 0,
+      downloadUrl: paper.fileUrl,
+      authorName: paper.uploadedBy,
+      createdAt: paper.uploadedAt?.split('T')[0] || String(paper.examYear)
+    };
+    setViewerIsPyq(true);
+    setSelectedNote(mapped);
+  };
+
+  // Initial Todos Fetch (Authenticated & User-Scoped)
   useEffect(() => {
-    fetch('/api/todos')
-      .then((res) => res.json())
+    if (!user?.token) return;
+    fetch('/api/todos', {
+      headers: { Authorization: `Bearer ${user.token}` }
+    })
+      .then((res) => (res.ok ? res.json() : { todos: [] }))
       .then((data) => {
-        if (data.todos) setTodos(data.todos);
+        if (Array.isArray(data.todos)) setTodos(data.todos);
       })
       .catch(() => {});
-  }, []);
+  }, [user?.token]);
 
-  // Degree Switch Handler
-  const handleApplyDegree = (deg: Degree, spec: Specialization, sem: number) => {
+  // Degree Switch Handler (persists updated preferences to backend & localStorage)
+  const handleApplyDegree = async (deg: Degree, spec: Specialization, sem: number) => {
     setSelectedDegree(deg);
     setSelectedSpecialization(spec);
     setActiveSemester(sem);
 
     if (user) {
-      setUser({
+      const optimisticUser: User = {
         ...user,
         degreeId: deg.id,
         specializationId: spec.id,
         semester: sem,
         bcaSemester: sem
-      });
+      };
+      setUser(optimisticUser);
+      localStorage.setItem('smart-study-buddy-user', JSON.stringify(optimisticUser));
 
-      fetch('/api/auth/profile', {
-        method: 'PUT',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${user.token || ''}`
-        },
-        body: JSON.stringify({
-          degreeId: deg.id,
-          specializationId: spec.id,
-          semester: sem
-        })
-      }).catch(() => {});
+      if (!user.token) return;
+      try {
+        const res = await fetch('/api/auth/profile', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${user.token}`
+          },
+          body: JSON.stringify({
+            degreeId: deg.id,
+            specializationId: spec.id,
+            semester: sem
+          })
+        });
+        if (res.status === 401 || res.status === 403) {
+          localStorage.removeItem('smart-study-buddy-user');
+          setUser(null);
+          window.location.assign('/login');
+          return;
+        }
+        if (res.ok) {
+          const data = (await res.json()) as { user?: User };
+          if (data.user) {
+            const syncedUser: User = { ...data.user, token: user.token };
+            setUser(syncedUser);
+            localStorage.setItem('smart-study-buddy-user', JSON.stringify(syncedUser));
+          }
+        }
+      } catch {
+        // Keep optimistic local update if request fails transiently
+      }
     }
   };
 
-  // Handlers for Todos
+  // Handlers for Todos (Authenticated MongoDB Persistence)
   const handleAddTodo = async (title: string, subject: string, priority: 'low' | 'medium' | 'high', dueDate: string) => {
+    if (!user?.token) return;
     try {
       const res = await fetch('/api/todos', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.token}`
+        },
         body: JSON.stringify({
-          userId: user?.id || 'u-student-1',
           title,
           subject,
           dueDate,
           priority
         })
       });
+      if (!res.ok) return;
       const data = await res.json();
       if (data.todo) {
         setTodos((prev) => [data.todo, ...prev]);
       }
-    } catch (err) {
-      const fallback: TodoItem = {
-        id: `td-${Date.now()}`,
-        userId: user?.id || 'u-student-1',
-        title,
-        subject,
-        dueDate,
-        priority,
-        completed: false
-      };
-      setTodos((prev) => [fallback, ...prev]);
+    } catch {
+      // Do not silently fabricate persistent records
     }
   };
 
   const handleToggleTodo = async (id: string, completed: boolean) => {
+    if (!user?.token) return;
     setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, completed } : t)));
-    fetch(`/api/todos/${id}/toggle`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' }
-    }).catch(() => {});
+    try {
+      const res = await fetch(`/api/todos/${id}/toggle`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.token}`
+        }
+      });
+      if (!res.ok) {
+        setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, completed: !completed } : t)));
+      }
+    } catch {
+      setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, completed: !completed } : t)));
+    }
   };
 
   const handleDeleteTodo = async (id: string) => {
+    if (!user?.token) return;
+    const prevTodos = todos;
     setTodos((prev) => prev.filter((t) => t.id !== id));
-    fetch(`/api/todos/${id}`, { method: 'DELETE' }).catch(() => {});
+    try {
+      const res = await fetch(`/api/todos/${id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${user.token}` }
+      });
+      if (!res.ok) setTodos(prevTodos);
+    } catch {
+      setTodos(prevTodos);
+    }
   };
 
   // Handler for Likes
   const handleLikeNote = (noteId: string) => {
     setNotes((prev) => prev.map((n) => (n.id === noteId ? { ...n, likes: n.likes + 1 } : n)));
-    fetch(`/api/notes/${noteId}/like`, { method: 'POST' }).catch(() => {});
+    if (!user?.token) return;
+    fetch(`/api/notes/${noteId}/like`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${user.token}` }
+    }).catch(() => {});
   };
 
   // Handler for Admin Publishing Notes
   const handleAddNote = async (noteData: Partial<Note>) => {
     const res = await fetch('/api/notes', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(user?.token ? { Authorization: `Bearer ${user.token}` } : {})
+      },
       body: JSON.stringify(noteData)
     });
     const data = await res.json();
@@ -247,7 +385,10 @@ export default function App({ adminOnly = false }: AppProps) {
   const handleAddSubject = async (subjectData: Partial<Subject>) => {
     const res = await fetch('/api/subjects', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(user?.token ? { Authorization: `Bearer ${user.token}` } : {})
+      },
       body: JSON.stringify(subjectData)
     });
     const data = await res.json();
@@ -257,8 +398,9 @@ export default function App({ adminOnly = false }: AppProps) {
   };
 
   // Trigger Summarizer from PDF modal
-  const handleSummarizeFromNote = (noteText: string, subject: string, topic: string) => {
-    setSummarizerText(noteText);
+  const handleSummarizeFromNote = (noteText: string, subject: string, topic: string, noteUrl?: string) => {
+    setSummarizerText(noteUrl ? '' : noteText);
+    setSummarizerNoteUrl(noteUrl || '');
     setSummarizerSubject(subject);
     setSummarizerTopic(topic);
     setSelectedNote(null);
@@ -271,13 +413,20 @@ export default function App({ adminOnly = false }: AppProps) {
   if (!user) return null;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans antialiased selection:bg-indigo-500 selection:text-white transition-colors duration-200">
+    <div className="min-h-dvh lg:h-dvh lg:overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans antialiased selection:bg-indigo-500 selection:text-white transition-colors duration-200">
       
       {/* Top Navigation Bar with Dynamic Degree Selector */}
       <Navbar
         user={user}
         onOpenAuth={() => {}}
         onLogout={() => {
+          const token = user?.token;
+          if (token) {
+            fetch('/api/auth/logout', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}` }
+            }).catch(() => {});
+          }
           localStorage.removeItem('smart-study-buddy-user');
           setUser(null);
           window.location.assign('/login');
@@ -297,7 +446,7 @@ export default function App({ adminOnly = false }: AppProps) {
       />
 
       {/* Main App Layout */}
-      <div className="flex-1 flex flex-col lg:flex-row max-w-7xl w-full mx-auto">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row max-w-[1440px] w-full mx-auto">
         
         {/* Sidebar Navigation with Degree & Branch Context */}
         <Sidebar
@@ -314,7 +463,7 @@ export default function App({ adminOnly = false }: AppProps) {
         />
 
         {/* Dynamic Main Stage View */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto min-w-0">
+        <main className="flex-1 min-w-0 min-h-0 p-4 sm:p-6 lg:p-8 lg:overflow-y-auto">
           
           {/* TAB 1: Curriculum & Semester View */}
           {activeTab === 'curriculum' && (
@@ -336,7 +485,10 @@ export default function App({ adminOnly = false }: AppProps) {
                 setSelectedSubject(sub);
                 setIsAiPaperOpen(true);
               }}
-              onViewNote={(note) => setSelectedNote(note)}
+              onViewNote={(note) => {
+                setViewerIsPyq(false);
+                setSelectedNote(note);
+              }}
               searchQuery={searchQuery}
             />
           )}
@@ -425,62 +577,46 @@ export default function App({ adminOnly = false }: AppProps) {
 
           {/* TAB 5: Notes & PDF Hub */}
           {activeTab === 'notes-hub' && (
-            <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-                    <FileText className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                    <span>{selectedDegree.shortName} Verified Notes & PDF Repository</span>
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Comprehensive study guides, code blueprints, Bare Acts, and faculty lectures.
-                  </p>
-                </div>
-
-                <button
-                  onClick={() => setIsAiSummarizerOpen(true)}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all self-start sm:self-auto"
-                >
-                  <BrainCircuit className="w-4 h-4 text-indigo-200" />
-                  <span>AI Notes Summarizer</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                {notes.map((note) => (
-                  <div
-                    key={note.id}
-                    onClick={() => setSelectedNote(note)}
-                    className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-600 cursor-pointer transition-all hover:shadow-md group flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/80">
-                          {note.subjectName}
-                        </span>
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-mono">
-                          Sem {note.semester}
-                        </span>
-                      </div>
-                      <h3 className="text-sm font-black text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors mb-2 line-clamp-1">
-                        {note.title}
-                      </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-3 mb-4 leading-relaxed">
-                        {note.summary || note.content}
-                      </p>
-                    </div>
-
-                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                      <span>By {note.authorName}</span>
-                      <span className="text-indigo-600 dark:text-indigo-400 font-bold group-hover:underline">Read Note →</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <NotesHub
+              notes={notes}
+              subjects={subjects}
+              selectedDegree={selectedDegree}
+              activeSemester={activeSemester}
+              loading={notesLoading}
+              error={notesError}
+              onViewNote={(note) => {
+                setViewerIsPyq(false);
+                setSelectedNote(note);
+              }}
+              onOpenAiSummarizer={() => {
+                setSummarizerNoteUrl('');
+                setIsAiSummarizerOpen(true);
+              }}
+              onRetry={fetchCurriculumAndMaterials}
+            />
           )}
 
-          {activeTab === 'resources' && <StudentResources />}
+          {activeTab === 'pyq-hub' && (
+            <PyqHub
+              pyqs={pyqs}
+              subjects={subjects}
+              selectedDegree={selectedDegree}
+              activeSemester={activeSemester}
+              loading={pyqsLoading}
+              error={pyqsError}
+              onPreviewPyq={handleOpenPyqPreview}
+              onRetry={fetchCurriculumAndMaterials}
+              onOpenAiPaper={() => setIsAiPaperOpen(true)}
+            />
+          )}
+
+          {activeTab === 'resources' && (
+            <StudentResources
+              selectedDegree={selectedDegree}
+              selectedSpecialization={selectedSpecialization}
+              activeSemester={activeSemester}
+            />
+          )}
 
           {/* TAB 4: AI Academic Mentor & Tutor */}
           {activeTab === 'ai-tutor' && (
@@ -588,6 +724,7 @@ export default function App({ adminOnly = false }: AppProps) {
         <SubjectDetailModal
           subject={selectedSubject}
           notes={notes}
+          pyqs={pyqs}
           onClose={() => setSelectedSubject(null)}
           onOpenAiQuiz={(sub) => {
             setSelectedSubject(sub);
@@ -599,7 +736,12 @@ export default function App({ adminOnly = false }: AppProps) {
           }}
           onViewNote={(note) => {
             setSelectedSubject(null);
+            setViewerIsPyq(false);
             setSelectedNote(note);
+          }}
+          onViewPyq={(paper) => {
+            setSelectedSubject(null);
+            handleOpenPyqPreview(paper);
           }}
         />
       )}
@@ -608,7 +750,11 @@ export default function App({ adminOnly = false }: AppProps) {
       {selectedNote && (
         <PdfViewerModal
           note={selectedNote}
-          onClose={() => setSelectedNote(null)}
+          isPyq={viewerIsPyq}
+          onClose={() => {
+            setSelectedNote(null);
+            setViewerIsPyq(false);
+          }}
           onLikeNote={handleLikeNote}
           onSummarizeNoteWithAi={handleSummarizeFromNote}
         />
@@ -619,6 +765,8 @@ export default function App({ adminOnly = false }: AppProps) {
         <AiQuizGeneratorModal
           initialSubject={selectedSubject}
           allSubjects={currentDegreeSubjects}
+          selectedDegree={selectedDegree}
+          selectedSpecialization={selectedSpecialization}
           onClose={() => setIsAiQuizOpen(false)}
         />
       )}
@@ -627,8 +775,10 @@ export default function App({ adminOnly = false }: AppProps) {
       {isAiSummarizerOpen && (
         <AiNoteSummarizerModal
           initialText={summarizerText}
+          initialNoteUrl={summarizerNoteUrl}
           initialSubject={summarizerSubject}
           initialTopic={summarizerTopic}
+          degreeName={selectedDegree.name}
           onClose={() => setIsAiSummarizerOpen(false)}
         />
       )}
@@ -638,6 +788,7 @@ export default function App({ adminOnly = false }: AppProps) {
         <AiQuestionPaperModal
           initialSubject={selectedSubject}
           allSubjects={currentDegreeSubjects}
+          degreeName={selectedDegree.name}
           onClose={() => setIsAiPaperOpen(false)}
         />
       )}
@@ -646,6 +797,9 @@ export default function App({ adminOnly = false }: AppProps) {
       {isAiPlannerOpen && (
         <AiStudyPlannerModal
           activeSemester={activeSemester}
+          selectedDegree={selectedDegree}
+          selectedSpecialization={selectedSpecialization}
+          allSubjects={currentDegreeSubjects}
           onClose={() => setIsAiPlannerOpen(false)}
         />
       )}
@@ -657,6 +811,10 @@ export default function App({ adminOnly = false }: AppProps) {
           contextSubject={`${selectedDegree.shortName} Semester ${activeSemester}`}
           selectedDegree={selectedDegree}
           selectedSpecialization={selectedSpecialization}
+          activeSemester={activeSemester}
+          syllabusTopics={currentDegreeSubjects
+            .filter((s) => s.semester === activeSemester)
+            .flatMap((s) => s.topics || [])}
         />
       )}
 

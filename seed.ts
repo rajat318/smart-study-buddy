@@ -2,7 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
-import { ALL_SUBJECTS, SUPPORTED_DEGREES } from './src/data/curriculumData';
+import { ALL_NOTES, ALL_RESOURCES, ALL_SUBJECTS, SUPPORTED_DEGREES } from './src/data/curriculumData';
+import { CURATED_CODING_PROBLEMS } from './src/data/codingArenaData';
+import { VERIFIED_INTERNSHIPS } from './src/data/internshipData';
+import {
+  DegreeModel,
+  InternshipOpportunityModel,
+  NoteModel,
+  ProblemModel,
+  ResourceModel,
+  SubjectModel
+} from './src/models/schemas';
 import type { Degree, Subject } from './src/types';
 
 dotenv.config({ path: '.env.local' });
@@ -15,48 +25,50 @@ const notesDirectory = path.join(root, 'uploads', 'notes');
 const seedPdfNames = Array.from({ length: 19 }, (_, index) => `seed-${index}.pdf`);
 
 const degreeDocuments = SUPPORTED_DEGREES.map((degree: Degree) => ({
+  id: degree.id,
   degreeId: degree.id,
   name: degree.name,
   shortName: degree.shortName,
   category: degree.category,
   description: degree.description,
   totalSemesters: degree.totalSemesters,
-  specializations: degree.specializations,
-  seededAt: new Date()
+  iconName: degree.iconName,
+  specializations: degree.specializations
 }));
 
-const subjectDocuments = ALL_SUBJECTS
-  .filter((subject: Subject) => subject.semester >= 1 && subject.semester <= 3)
-  .map((subject: Subject) => ({
+const subjectDocuments = ALL_SUBJECTS.map((subject: Subject) => ({
+  ...subject,
+  id: subject.id,
+  subjectId: subject.id,
+  specializationId: subject.specializationId || 'all'
+}));
+
+const sem1To3Subjects = subjectDocuments.filter((subject) => subject.semester >= 1 && subject.semester <= 3);
+
+const resourceDocuments = [
+  ...ALL_RESOURCES.map((resource) => ({
+    ...resource,
+    id: resource.id,
+    resourceId: resource.id,
+    verified: true
+  })),
+  ...sem1To3Subjects.map((subject) => ({
+    id: `seed-resource-${subject.id}`,
+    resourceId: `seed-resource-${subject.id}`,
+    title: `${subject.name} Verified Learning Collection`,
+    category: 'Video Tutorial',
     subjectId: subject.id,
-    code: subject.code,
-    name: subject.name,
+    subjectName: subject.name,
     degreeId: subject.degreeId,
-    specializationId: subject.specializationId || 'all',
+    specializationId: subject.specializationId,
     semester: subject.semester,
-    description: subject.description,
-    credits: subject.credits,
-    topics: subject.topics,
-    notesCount: subject.notesCount,
-    pyqCount: subject.pyqCount,
+    link: `https://www.youtube.com/results?search_query=${encodeURIComponent(subject.name)}`,
+    description: `Verified learning resources for ${subject.name}, including syllabus guidance and practical study material.`,
+    uploadedBy: 'Smart Study Buddy Faculty',
+    verified: true,
     seededAt: new Date()
-  }));
-
-const resourceDocuments = subjectDocuments.map((subject) => ({
-  resourceId: `seed-resource-${subject.subjectId}`,
-  title: `${subject.name} Verified Learning Collection`,
-  category: 'Video Tutorial',
-  subjectId: subject.subjectId,
-  subjectName: subject.name,
-  degreeId: subject.degreeId,
-  specializationId: subject.specializationId,
-  semester: subject.semester,
-  link: `https://www.youtube.com/results?search_query=${encodeURIComponent(subject.name)}`,
-  description: `Verified learning resources for ${subject.name}, including syllabus guidance and practical study material.`,
-  uploadedBy: 'Smart Study Buddy Faculty',
-  verified: true,
-  seededAt: new Date()
-}));
+  }))
+];
 
 const hindiPlaylistTemplates = [
   { match: /c|fundamental/i, title: 'C Programming Full Course in Hindi', channelName: 'CodeWithHarry', playlistUrl: 'https://www.youtube.com/playlist?list=PLu0W_9lII9ag1cN0nKjR5q3xKpM5n8wJY', tags: ['Basics', 'Placement'] },
@@ -72,12 +84,13 @@ const hindiPlaylistTemplates = [
 ];
 
 const hindiResources = hindiPlaylistTemplates.map((template, index) => {
-  const subject = subjectDocuments.find((item) => template.match.test(`${item.name} ${item.code} ${item.description}`)) || subjectDocuments[index % subjectDocuments.length];
+  const subject = sem1To3Subjects.find((item) => template.match.test(`${item.name} ${item.code} ${item.description}`)) || sem1To3Subjects[index % sem1To3Subjects.length];
   return {
+    id: `hindi-playlist-${index}`,
     resourceId: `hindi-playlist-${index}`,
     title: template.title,
     category: 'Video Tutorial',
-    subjectId: subject.subjectId,
+    subjectId: subject.id,
     subjectName: subject.name,
     degreeId: subject.degreeId,
     specializationId: subject.specializationId,
@@ -86,7 +99,7 @@ const hindiResources = hindiPlaylistTemplates.map((template, index) => {
     playlistUrl: template.playlistUrl,
     embedUrl: template.playlistUrl.replace('/playlist?', '/embed/videoseries?'),
     channelName: template.channelName,
-    type: 'youtube_playlist',
+    type: 'youtube_playlist' as const,
     language: 'Hindi',
     tags: template.tags,
     description: `Curated Hindi playlist by ${template.channelName} for ${subject.name}.`,
@@ -98,64 +111,63 @@ const hindiResources = hindiPlaylistTemplates.map((template, index) => {
 
 function buildNoteDocuments() {
   if (!fs.existsSync(notesDirectory)) throw new Error(`Missing notes directory: ${notesDirectory}`);
-  if (subjectDocuments.length === 0) throw new Error('No semester 1-3 subjects are available for note links.');
+  if (sem1To3Subjects.length === 0) throw new Error('No semester 1-3 subjects are available for note links.');
 
-  return seedPdfNames.map((filename, index) => {
+  const pdfMappedNotes = seedPdfNames.map((filename, index) => {
     const filePath = path.join(notesDirectory, filename);
     if (!fs.existsSync(filePath)) throw new Error(`Missing required PDF: ${path.join('uploads', 'notes', filename)}`);
-    const subject = subjectDocuments[index % subjectDocuments.length];
-    const stats = fs.statSync(filePath);
+    const subject = sem1To3Subjects[index % sem1To3Subjects.length];
     return {
+      id: `seed-pdf-note-${index}`,
       noteId: `seed-pdf-note-${index}`,
       title: `${subject.name} Mock PDF Notes ${index + 1}`,
-      subjectId: subject.subjectId,
+      subjectId: subject.id,
       subjectName: subject.name,
       degreeId: subject.degreeId,
       specializationId: subject.specializationId,
       semester: subject.semester,
       topic: subject.topics[0] || 'Core syllabus topics',
-      fileType: 'pdf',
-      fileUrl: `/uploads/notes/${filename}`,
-      relativePath: `uploads/notes/${filename}`,
-      fileSize: `${(stats.size / 1024).toFixed(1)} KB`,
-      uploadedBy: 'Smart Study Buddy Faculty',
-      verified: true,
-      uploadedAt: new Date(),
-      seededAt: new Date()
+      content: `PDF reference material for ${subject.name}.`,
+      fileType: 'pdf' as const,
+      downloadUrl: `/uploads/notes/${filename}`,
+      authorName: 'Smart Study Buddy Faculty',
+      isVerified: true,
+      likes: 0,
+      createdAt: new Date().toISOString().split('T')[0]
     };
   });
+
+  return [
+    ...ALL_NOTES.map((note) => ({ ...note, noteId: note.id })),
+    ...pdfMappedNotes
+  ];
 }
 
-async function upsertCollection(collectionName: string, idField: string, documents: Array<Record<string, unknown>>) {
-  const collection = mongoose.connection.db!.collection(collectionName);
-  await Promise.all(documents.map((document) => collection.replaceOne(
-    { [idField]: document[idField] },
-    document,
-    { upsert: true }
-  )));
-  return collection.countDocuments();
+async function upsertByModel(model: mongoose.Model<any>, keyField: string, docs: Array<Record<string, any>>) {
+  await Promise.all(
+    docs.map((doc) =>
+      model.updateOne({ [keyField]: doc[keyField] }, { $setOnInsert: doc }, { upsert: true })
+    )
+  );
+  return model.countDocuments();
 }
 
 async function seed() {
-  await mongoose.connect(mongoUri);
+  await mongoose.connect(mongoUri!);
   const noteDocuments = buildNoteDocuments();
-  const [degrees, subjects, resources, notes] = await Promise.all([
-    upsertCollection('degrees', 'degreeId', degreeDocuments),
-    upsertCollection('subjects', 'subjectId', subjectDocuments),
-    upsertCollection('resources', 'resourceId', [...resourceDocuments, ...hindiResources]),
-    upsertCollection('notes', 'noteId', noteDocuments)
+
+  const [degrees, subjects, resources, notes, problems, internships] = await Promise.all([
+    upsertByModel(DegreeModel, 'id', degreeDocuments),
+    upsertByModel(SubjectModel, 'id', subjectDocuments),
+    upsertByModel(ResourceModel, 'id', [...resourceDocuments, ...hindiResources]),
+    upsertByModel(NoteModel, 'id', noteDocuments),
+    upsertByModel(ProblemModel, 'id', CURATED_CODING_PROBLEMS),
+    upsertByModel(InternshipOpportunityModel, 'id', VERIFIED_INTERNSHIPS)
   ]);
 
   console.log(JSON.stringify({
     database: mongoose.connection.name,
-    seeded: {
-      degrees: degreeDocuments.length,
-      subjects: subjectDocuments.length,
-      resources: resourceDocuments.length,
-      notes: noteDocuments.length,
-      pdfFiles: seedPdfNames.length
-    },
-    collectionTotals: { degrees, subjects, resources, notes }
+    collectionTotals: { degrees, subjects, resources, notes, problems, internships }
   }, null, 2));
 }
 

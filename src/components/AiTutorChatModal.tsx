@@ -1,20 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { 
-  X, 
-  BrainCircuit, 
-  Send, 
-  Bot, 
-  User, 
-  Copy, 
-  Check, 
-  Sparkles, 
-  Code, 
-  Loader2,
-  Cpu,
-  Scale,
-  Palette,
-  GraduationCap
-} from 'lucide-react';
+import { X, BrainCircuit, Send, Bot, User, Copy, Check, Loader2 } from 'lucide-react';
 import { ChatMessage, Degree, Specialization } from '../types';
 
 interface AiTutorChatModalProps {
@@ -22,13 +7,17 @@ interface AiTutorChatModalProps {
   contextSubject?: string;
   selectedDegree?: Degree;
   selectedSpecialization?: Specialization;
+  activeSemester?: number;
+  syllabusTopics?: string[];
 }
 
 export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
   onClose,
   contextSubject = 'Multi-Disciplinary Academic Studies',
   selectedDegree,
-  selectedSpecialization
+  selectedSpecialization,
+  activeSemester = 1,
+  syllabusTopics = []
 }) => {
   const degName = selectedDegree?.name || 'University Academic';
   const specName = selectedSpecialization?.name || 'Core Curriculum';
@@ -37,7 +26,7 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
     {
       id: 'msg-1',
       sender: 'ai',
-      text: `Hello! I am your AI Academic Mentor for ${selectedDegree?.shortName || 'University'} (${specName}). Ask me any concept questions, technical code queries, legal sections, design principles, or exam questions!`,
+      text: `Hello! I am your AI Academic Mentor for ${selectedDegree?.shortName || 'University'} (${specName}, Semester ${activeSemester}). Ask me any concept questions, technical code queries, legal sections, design principles, or follow-up questions.`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -45,15 +34,10 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
   const [input, setInput] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
   useEffect(() => {
-    scrollToBottom();
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
   const getQuickPresets = () => {
@@ -63,7 +47,7 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
           'Explain A* Heuristic Search vs Dijkstra with code',
           'How does ROS 2 Publisher/Subscriber node graph work?',
           'Backpropagation math & gradient descent in PyTorch',
-          'Solve Navier-Stokes / Fluid Mechanics differential equation'
+          'Explain dynamic programming optimal substructure with example'
         ];
       case 'law':
         return [
@@ -95,6 +79,7 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
     const query = input.trim();
     if (!query || loading) return;
 
+    const priorHistory = messages.filter((m) => !m.id.startsWith('err-'));
     const userMsg: ChatMessage = {
       id: `usr-${Date.now()}`,
       sender: 'user',
@@ -112,16 +97,21 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: query,
-          history: messages,
+          history: priorHistory.slice(-8).map((m) => ({ sender: m.sender, text: m.text })),
           contextSubject,
           degreeName: `${degName} (${selectedDegree?.shortName || ''})`,
-          specialization: specName
+          specialization: specName,
+          semester: activeSemester,
+          syllabusTopics: syllabusTopics.slice(0, 12)
         })
       });
 
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Failed to get answer from AI tutor.');
+      }
+      if (!data.text || typeof data.text !== 'string') {
+        throw new Error('AI Tutor returned an empty response. Please try rephrasing.');
       }
 
       const aiMsg: ChatMessage = {
@@ -138,7 +128,7 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
         {
           id: `err-${Date.now()}`,
           sender: 'ai',
-          text: `⚠️ Error: ${err.message || 'Could not connect to AI Tutor.'}`,
+          text: `Error: ${err.message || 'Could not connect to AI Tutor right now.'}`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);
@@ -154,46 +144,46 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white border border-slate-200/80 rounded-3xl max-w-3xl w-full h-[85vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 text-slate-900">
-        
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/60 p-3 backdrop-blur-sm sm:p-4">
+      <div className="flex h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white text-slate-900 shadow-2xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100">
         {/* Header */}
-        <div className="p-4 sm:p-5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-white">
+        <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 p-4 text-white sm:p-5">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 flex items-center justify-center">
-              <BrainCircuit className="w-5 h-5 text-indigo-300 animate-pulse" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-indigo-500/30 bg-indigo-500/20 text-indigo-300">
+              <BrainCircuit className="h-5 w-5 text-indigo-300" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-sm sm:text-base font-black text-white">
-                  AI Multi-Degree Academic Mentor
-                </h2>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  Online
+                <h2 className="text-sm font-black text-white sm:text-base">AI Multi-Degree Academic Mentor</h2>
+                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                  Context Aware
                 </span>
               </div>
               <p className="text-xs text-slate-300">
-                {selectedDegree?.shortName || 'Degree'} • {specName} • {contextSubject}
+                {selectedDegree?.shortName || 'Degree'} · Sem {activeSemester} · {specName} · {contextSubject}
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white"
+            aria-label="Close AI tutor"
+            className="rounded-xl bg-white/10 p-2 text-slate-300 hover:bg-white/20 hover:text-white"
           >
-            <X className="w-5 h-5" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Preset Query Chips */}
-        <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex items-center gap-2 overflow-x-auto text-[11px] scrollbar-none">
-          <span className="text-slate-500 font-bold shrink-0">Suggestions:</span>
+        <div className="scrollbar-none flex items-center gap-2 overflow-x-auto border-b border-slate-200 bg-slate-100 px-4 py-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/60">
+          <span className="shrink-0 font-bold text-slate-500 dark:text-slate-400">Suggestions:</span>
           {getQuickPresets().map((preset, idx) => (
             <button
               key={idx}
+              type="button"
               onClick={() => setInput(preset)}
-              className="px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200/80 shrink-0 transition-all font-medium"
+              className="shrink-0 rounded-lg border border-slate-200/80 bg-white px-2.5 py-1 font-medium text-slate-700 transition hover:bg-indigo-50 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
               {preset}
             </button>
@@ -201,44 +191,45 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
         </div>
 
         {/* Chat Messages */}
-        <div className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4 bg-slate-50/50">
+        <div className="flex-1 space-y-4 overflow-y-auto bg-slate-50/50 p-4 dark:bg-slate-950 sm:p-6">
           {messages.map((m) => {
             const isAi = m.sender === 'ai';
+            const isErr = isAi && m.id.startsWith('err-');
             return (
-              <div
-                key={m.id}
-                className={`flex gap-3 ${isAi ? 'justify-start' : 'justify-end'}`}
-              >
+              <div key={m.id} className={`flex gap-3 ${isAi ? 'justify-start' : 'justify-end'}`}>
                 {isAi && (
-                  <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 mt-0.5">
-                    <Bot className="w-4 h-4" />
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+                    <Bot className="h-4 w-4" />
                   </div>
                 )}
 
                 <div
-                  className={`max-w-[85%] rounded-3xl p-4 text-xs sm:text-sm leading-relaxed relative group ${
-                    isAi
-                      ? 'bg-white border border-slate-200/80 text-slate-800 shadow-xs'
+                  className={`group relative max-w-[85%] rounded-3xl p-4 text-xs leading-relaxed sm:text-sm ${
+                    isErr
+                      ? 'border border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200'
+                      : isAi
+                      ? 'border border-slate-200/80 bg-white text-slate-800 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100'
                       : 'bg-indigo-600 text-white shadow-md'
                   }`}
                 >
                   <div className="whitespace-pre-wrap font-sans">{m.text}</div>
-                  
+
                   <div className="mt-2 flex items-center justify-between gap-4 text-[10px] text-slate-400">
                     <span>{m.timestamp}</span>
-                    {isAi && (
+                    {isAi && !isErr && (
                       <button
+                        type="button"
                         onClick={() => handleCopyText(m.text, m.id)}
-                        className="opacity-0 group-hover:opacity-100 transition-opacity text-slate-500 hover:text-indigo-600 flex items-center gap-1 font-bold"
+                        className="flex items-center gap-1 font-bold text-slate-500 opacity-0 transition-opacity hover:text-indigo-600 group-hover:opacity-100 dark:text-slate-400"
                       >
                         {copiedId === m.id ? (
                           <>
-                            <Check className="w-3 h-3 text-emerald-600" />
+                            <Check className="h-3 w-3 text-emerald-600" />
                             <span className="text-emerald-600">Copied</span>
                           </>
                         ) : (
                           <>
-                            <Copy className="w-3 h-3" />
+                            <Copy className="h-3 w-3" />
                             <span>Copy Answer</span>
                           </>
                         )}
@@ -248,8 +239,8 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
                 </div>
 
                 {!isAi && (
-                  <div className="w-8 h-8 rounded-xl bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 mt-0.5">
-                    <User className="w-4 h-4" />
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-800 text-white">
+                    <User className="h-4 w-4" />
                   </div>
                 )}
               </div>
@@ -257,13 +248,13 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
           })}
 
           {loading && (
-            <div className="flex gap-3 justify-start">
-              <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                <Bot className="w-4 h-4" />
+            <div className="flex justify-start gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+                <Bot className="h-4 w-4" />
               </div>
-              <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-xs flex items-center gap-2 text-xs text-slate-500 font-bold">
-                <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-                <span>AI Professor is analyzing and drafting response...</span>
+              <div className="flex items-center gap-2 rounded-3xl border border-slate-200/80 bg-white p-4 text-xs font-medium text-slate-600 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                <span>Analyzing curriculum context...</span>
               </div>
             </div>
           )}
@@ -271,28 +262,26 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Input Footer */}
-        <form
-          onSubmit={handleSendMessage}
-          className="p-3 sm:p-4 bg-white border-t border-slate-200 flex items-center gap-2"
-        >
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={`Ask AI Tutor about ${selectedDegree?.shortName || 'Curriculum'} or ${contextSubject}...`}
-            className="flex-1 bg-slate-100/80 border border-slate-200/80 rounded-2xl px-4 py-3 text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-          />
-          <button
-            type="submit"
-            disabled={!input.trim() || loading}
-            className="px-4 sm:px-5 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 shadow-md transition-all active:scale-95 shrink-0"
-          >
-            <span>Send</span>
-            <Send className="w-4 h-4" />
-          </button>
+        {/* Input Form */}
+        <form onSubmit={handleSendMessage} className="border-t border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900 sm:p-4">
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={`Ask about ${contextSubject} or follow up...`}
+              className="flex-1 rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white sm:text-sm"
+            />
+            <button
+              type="submit"
+              disabled={!input.trim() || loading}
+              className="flex items-center gap-1.5 rounded-2xl bg-indigo-600 p-3 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-40 sm:px-5"
+            >
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              <span className="hidden sm:inline">Send</span>
+            </button>
+          </div>
         </form>
-
       </div>
     </div>
   );

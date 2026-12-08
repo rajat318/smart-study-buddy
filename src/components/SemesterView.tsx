@@ -177,14 +177,14 @@ export const SemesterView: React.FC<SemesterViewProps> = ({
       </div>
 
       {/* Semester Navigation Bar (1 to 8/10) */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
+      <div className="flex flex-wrap items-center gap-2">
         {Array.from({ length: selectedDegree.totalSemesters }, (_, i) => i + 1).map((semNum) => {
           const isCurrent = activeSemester === semNum;
           return (
             <button
               key={semNum}
               onClick={() => onSelectSemester(semNum)}
-              className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all shrink-0 flex items-center gap-2 border ${
+              className={`px-3.5 py-2 rounded-2xl text-xs font-black transition-all flex items-center gap-1.5 border ${
                 isCurrent
                   ? 'bg-indigo-600 text-white border-indigo-600 shadow-md ring-2 ring-indigo-500/20'
                   : 'bg-white dark:bg-slate-900 hover:bg-slate-100/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 shadow-2xs'
@@ -192,7 +192,7 @@ export const SemesterView: React.FC<SemesterViewProps> = ({
             >
               <span>Semester {semNum}</span>
               {semNum >= 7 && (
-                <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded-md ${
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
                   isCurrent ? 'bg-white/20 text-amber-200' : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
                 }`}>
                   Honours
@@ -310,13 +310,13 @@ export const SemesterView: React.FC<SemesterViewProps> = ({
         )}
       </div>
 
-      {/* Verified Study Notes Section */}
+      {/* Faculty Study Notes Section */}
       {semNotes.length > 0 && (
         <div className="pt-4">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Verified Faculty Notes for Semester {activeSemester} ({semNotes.length})</span>
+              <FileText className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>Study Notes for Semester {activeSemester} ({semNotes.length})</span>
             </h2>
           </div>
 
@@ -347,7 +347,7 @@ export const SemesterView: React.FC<SemesterViewProps> = ({
                 <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
                   <span>Author: {note.authorName}</span>
                   <span className="text-indigo-600 dark:text-indigo-400 font-bold flex items-center gap-1">
-                    Read Markdown ➔
+                    {note.fileType === 'pdf' ? 'Preview PDF →' : 'Read Note →'}
                   </span>
                 </div>
               </div>

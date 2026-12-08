@@ -1,13 +1,26 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import path from 'path';
 import fs from 'fs';
 import cors from 'cors';
 import * as dotenv from 'dotenv';
 import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import {
+  AiServiceError,
+  PROMPT_INJECTION_GUARD,
+  buildCacheKey,
+  createAiRateLimiter,
+  generateStructuredContent,
+  handleAiErrorResponse,
+  sanitizeAcademicText,
+  sendTutorTurn,
+  wrapUntrustedAcademicContent
+} from './src/services/geminiService';
 import { 
   SUPPORTED_DEGREES, 
   DEGREE_SEMESTERS, 
@@ -36,128 +49,304 @@ import {
   InternshipOpportunity,
   UserApplication,
   ExecutionResult,
-  TestCaseRunResult
+  TestCaseRunResult,
+  PyqExamType
 } from './src/types';
 import { generateCareerGuidance, getAcademicRoadmap } from './src/controllers/careerController';
-import { NoteModel, PdfNoteModel, PlatformUserModel, ResourceModel, SubjectModel } from './src/models/schemas';
+import {
+  CodeSubmissionModel,
+  DegreeModel,
+  InternshipOpportunityModel,
+  NoteModel,
+  PdfNoteModel,
+  PlatformUserModel,
+  ProblemModel,
+  PyqModel,
+  QuizModel,
+  QuizResultModel,
+  ResourceModel,
+  RoadmapProgressModel,
+  StudyPlanModel,
+  SubjectModel,
+  TodoModel,
+  UserApplicationModel
+} from './src/models/schemas';
 
 dotenv.config({ path: '.env.local' });
 
 const app = express();
-const PORT = 3000;
-const JWT_SECRET = process.env.JWT_SECRET || 'smart-study-buddy-secret-key-2026';
+const PORT = Number(process.env.PORT) || 3000;
+const BCRYPT_ROUNDS = 12;
+
+class AuthConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthConfigError';
+  }
+}
+
+const getJwtSecret = (): string => {
+  const secret = process.env.JWT_SECRET?.trim();
+  if (!secret) {
+    throw new AuthConfigError('Server authentication configuration error: JWT_SECRET environment variable is required.');
+  }
+  return secret;
+};
+
+const signAuthToken = (payload: { id: string; email: string; role: 'student' | 'admin' }) =>
+  jwt.sign(payload, getJwtSecret(), { expiresIn: '7d' });
 
 // Middleware
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
-const notesUploadDirectory = path.join(process.cwd(), 'uploads', 'notes');
+const uploadsRootDirectory = path.join(process.cwd(), 'uploads');
+const notesUploadDirectory = path.join(uploadsRootDirectory, 'notes');
+const pyqsUploadDirectory = path.join(uploadsRootDirectory, 'pyqs');
 fs.mkdirSync(notesUploadDirectory, { recursive: true });
-const notesStorage = multer.diskStorage({
-  destination: notesUploadDirectory,
-  filename: (_req, file, callback) => {
-    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '-');
-    callback(null, `${Date.now()}-${safeName}`);
+fs.mkdirSync(pyqsUploadDirectory, { recursive: true });
+
+const MAX_PDF_SIZE_BYTES = 50 * 1024 * 1024;
+const VALID_PYQ_EXAM_TYPES: PyqExamType[] = ['End-Sem', 'Mid-Sem', 'Supplementary', 'Internal', 'Practical'];
+
+const createPdfUploader = (targetDirectory: string) => {
+  const storage = multer.diskStorage({
+    destination: targetDirectory,
+    filename: (_req, file, callback) => {
+      const base = path.basename(file.originalname || 'document.pdf').replace(/[^a-zA-Z0-9._-]/g, '-');
+      const stamped = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${base}`;
+      callback(null, stamped.toLowerCase().endsWith('.pdf') ? stamped : `${stamped}.pdf`);
+    }
+  });
+
+  return multer({
+    storage,
+    limits: { fileSize: MAX_PDF_SIZE_BYTES },
+    fileFilter: (_req, file, callback) => {
+      const isPdfMime = file.mimetype === 'application/pdf' || file.mimetype === 'application/x-pdf';
+      const isPdfExt = path.extname(file.originalname || '').toLowerCase() === '.pdf';
+      if (!isPdfMime && !isPdfExt) {
+        callback(new Error('Invalid file type. Only PDF files (.pdf) are allowed.'));
+        return;
+      }
+      callback(null, true);
+    }
+  });
+};
+
+const pdfUpload = createPdfUploader(notesUploadDirectory);
+const pyqUpload = createPdfUploader(pyqsUploadDirectory);
+
+const handlePdfUploadMiddleware =
+  (uploader: multer.Multer) =>
+  (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    uploader.single('file')(req, res, (err: any) => {
+      if (err) {
+        const message =
+          err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+            ? 'File exceeds maximum allowed size of 50 MB.'
+            : err?.message || 'Invalid file upload.';
+        return res.status(400).json({ error: message });
+      }
+      next();
+    });
+  };
+
+const hasPdfMagicHeader = (filePath: string): boolean => {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(5);
+    const bytesRead = fs.readSync(fd, buf, 0, 5, 0);
+    fs.closeSync(fd);
+    return bytesRead === 5 && buf.toString('utf8') === '%PDF-';
+  } catch {
+    return false;
   }
-});
-const pdfUpload = multer({
-  storage: notesStorage,
-  limits: { fileSize: 50 * 1024 * 1024 },
-  fileFilter: (_req, file, callback) => {
-    callback(null, file.mimetype === 'application/pdf' || path.extname(file.originalname).toLowerCase() === '.pdf');
+};
+
+const safeResolveUploadPath = (relativeFileUrl: string | undefined): string | null => {
+  if (!relativeFileUrl || typeof relativeFileUrl !== 'string') return null;
+  const cleaned = relativeFileUrl.replace(/^\/+/, '');
+  if (!cleaned.startsWith('uploads/')) return null;
+  const resolved = path.resolve(process.cwd(), cleaned);
+  const rootResolved = path.resolve(uploadsRootDirectory);
+  if (!resolved.startsWith(rootResolved + path.sep)) return null;
+  return resolved;
+};
+
+const formatFileSize = (bytes: number): string => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0.1 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(0.1, bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+const isValidHttpUrl = (value: string | undefined): boolean => {
+  if (!value || typeof value !== 'string') return false;
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
   }
+};
+
+const deriveYouTubeEmbedUrl = (rawUrl: string): string => {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.split('/').filter(Boolean)[0];
+      return id ? `https://www.youtube.com/embed/${id}` : rawUrl;
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      if (parsed.pathname === '/watch') {
+        const v = parsed.searchParams.get('v');
+        if (v) return `https://www.youtube.com/embed/${v}`;
+      }
+      if (parsed.pathname === '/playlist') {
+        const list = parsed.searchParams.get('list');
+        if (list) return `https://www.youtube.com/embed/videoseries?list=${list}`;
+      }
+      if (parsed.pathname.startsWith('/embed/')) {
+        return rawUrl;
+      }
+    }
+  } catch {
+    // keep rawUrl
+  }
+  return rawUrl;
+};
+
+app.use('/uploads', express.static(uploadsRootDirectory), (_req, res) => {
+  res.status(404).json({ error: 'Uploaded file not found.' });
 });
-app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
 const mockPdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF');
 
 async function seedMongoDatabase() {
   if (mongoose.connection.readyState !== 1) return;
+  const nativeDb = mongoose.connection.db!;
 
-  if (await PlatformUserModel.countDocuments() === 0) {
-    await PlatformUserModel.insertMany(db.users.map(({ id, name, email, password, role, degreeId, specializationId, semester }) => ({ id, name, email, password, role, degreeId, specializationId, semester })));
-    console.log(`Seeded ${db.users.length} platform users.`);
+  // 1. Ensure initial platform users exist (hashed with bcrypt) without deleting existing records
+  if ((await PlatformUserModel.countDocuments()) === 0) {
+    const hashedUsers = await Promise.all(
+      db.users.map(async ({ id, name, email, password, role, degreeId, specializationId, semester, bcaSemester, college, targetCareer, streakDays }) => ({
+        id,
+        name,
+        email: email.toLowerCase().trim(),
+        password: isBcryptHash(password) ? password : await bcrypt.hash(password, BCRYPT_ROUNDS),
+        role,
+        degreeId,
+        specializationId,
+        semester,
+        bcaSemester: bcaSemester || semester,
+        college,
+        targetCareer,
+        streakDays
+      }))
+    );
+    await PlatformUserModel.insertMany(hashedUsers);
+    console.log(`Seeded ${hashedUsers.length} platform users.`);
   }
 
-  const existingSubjects = await SubjectModel.countDocuments();
-  if (existingSubjects === 0) {
-    const seededSubjects: Subject[] = [];
-    for (const subject of ALL_SUBJECTS.filter((item) => item.semester <= 3)) {
-      const degree = SUPPORTED_DEGREES.find((item) => item.id === subject.degreeId);
-      const specializations = degree?.specializations || [];
-      const targets = specializations.length > 0 ? specializations : [{ id: subject.specializationId || 'all' }];
-      for (const specialization of targets) {
-        if (subject.specializationId && subject.specializationId !== 'all' && subject.specializationId !== specialization.id) continue;
-        seededSubjects.push({
-          ...subject,
-          id: `${subject.id}-${specialization.id}`,
-          specializationId: specialization.id
-        });
-      }
-    }
-    await SubjectModel.insertMany(seededSubjects, { ordered: false });
-    console.log(`Seeded ${seededSubjects.length} catalog subjects.`);
-  }
+  // 2. One-time idempotent, non-destructive catalog sync into canonical collections
+  const configCol = nativeDb.collection('semesterconfigs');
+  const syncMarker = await configCol.findOne({ key: 'phase5-catalog-sync-v1' });
+  if (!syncMarker) {
+    // Non-destructively backfill missing canonical `id` fields on existing seed.ts docs
+    const [rawDegrees, rawSubjects, rawNotes, rawResources] = await Promise.all([
+      nativeDb.collection('degrees').find({ id: { $exists: false } }).toArray(),
+      nativeDb.collection('subjects').find({ id: { $exists: false } }).toArray(),
+      nativeDb.collection('notes').find({ id: { $exists: false } }).toArray(),
+      nativeDb.collection('resources').find({ id: { $exists: false } }).toArray()
+    ]);
 
-  const subjects = await SubjectModel.find().lean();
-  if (await NoteModel.countDocuments() === 0) {
-    await NoteModel.insertMany(subjects.map((subject, index) => ({
-      id: `seed-note-${subject.id}`,
-      title: `${subject.name} - Faculty Study Notes`,
-      subjectId: subject.id,
-      subjectName: subject.name,
-      degreeId: subject.degreeId,
-      specializationId: subject.specializationId,
-      semester: subject.semester,
-      topic: subject.topics[0] || 'Core syllabus concepts',
-      content: `Verified faculty notes for ${subject.name}. Topics covered: ${subject.topics.join(', ')}.`,
-      fileType: 'pdf',
-      summary: `Seeded study notes for ${subject.code}.`,
-      likes: 0,
-      authorName: 'Smart Study Buddy Faculty',
-      isVerified: true,
-      createdAt: new Date().toISOString().split('T')[0],
-      downloadUrl: `/uploads/notes/seed-${index}.pdf`
-    })));
-    console.log(`Seeded ${subjects.length} verified notes.`);
-  }
+    await Promise.all([
+      ...rawDegrees.map((doc: any) =>
+        nativeDb.collection('degrees').updateOne({ _id: doc._id }, { $set: { id: doc.degreeId || doc._id.toString() } })
+      ),
+      ...rawSubjects.map((doc: any) =>
+        nativeDb.collection('subjects').updateOne({ _id: doc._id }, { $set: { id: doc.subjectId || doc._id.toString() } })
+      ),
+      ...rawNotes.map((doc: any) =>
+        nativeDb.collection('notes').updateOne(
+          { _id: doc._id },
+          {
+            $set: {
+              id: doc.noteId || doc._id.toString(),
+              downloadUrl: doc.downloadUrl || doc.fileUrl,
+              authorName: doc.authorName || doc.uploadedBy || 'Smart Study Buddy Faculty',
+              isVerified: doc.isVerified ?? doc.verified ?? true,
+              content: doc.content || `Verified PDF study material for ${doc.subjectName || 'academic studies'}.`,
+              createdAt: doc.createdAt || new Date().toISOString().split('T')[0]
+            }
+          }
+        )
+      ),
+      ...rawResources.map((doc: any) =>
+        nativeDb.collection('resources').updateOne({ _id: doc._id }, { $set: { id: doc.resourceId || doc._id.toString() } })
+      )
+    ]);
 
-  if (await ResourceModel.countDocuments() === 0) {
-    await ResourceModel.insertMany(subjects.map((subject) => ({
-      id: `seed-resource-${subject.id}`,
-      title: `${subject.name} Learning Resource`,
-      category: 'Video Tutorial',
-      subjectId: subject.id,
-      subjectName: subject.name,
-      degreeId: subject.degreeId,
-      specializationId: subject.specializationId,
-      semester: subject.semester,
-      link: `https://www.youtube.com/results?search_query=${encodeURIComponent(subject.name)}`,
-      description: `Verified learning search collection for ${subject.name}.`,
-      uploadedBy: 'Smart Study Buddy Faculty'
-    })));
-    console.log(`Seeded ${subjects.length} verified resources.`);
-  }
+    // Non-destructive $setOnInsert upserts for full 8-semester catalog, notes, resources, coding problems, internships, quizzes
+    await Promise.all([
+      ...SUPPORTED_DEGREES.map((degree) =>
+        DegreeModel.updateOne(
+          { id: degree.id },
+          { $setOnInsert: { ...degree, degreeId: degree.id } },
+          { upsert: true }
+        )
+      ),
+      ...ALL_SUBJECTS.map((subject) =>
+        SubjectModel.updateOne(
+          { id: subject.id },
+          { $setOnInsert: { ...subject, subjectId: subject.id, specializationId: subject.specializationId || 'all' } },
+          { upsert: true }
+        )
+      ),
+      ...ALL_NOTES.map((note) =>
+        NoteModel.updateOne(
+          { id: note.id },
+          { $setOnInsert: { ...note, noteId: note.id } },
+          { upsert: true }
+        )
+      ),
+      ...ALL_RESOURCES.map((resource) =>
+        ResourceModel.updateOne(
+          { id: resource.id },
+          { $setOnInsert: { ...resource, resourceId: resource.id, verified: true } },
+          { upsert: true }
+        )
+      ),
+      ...CURATED_CODING_PROBLEMS.map((problem) =>
+        ProblemModel.updateOne(
+          { id: problem.id },
+          { $setOnInsert: problem },
+          { upsert: true }
+        )
+      ),
+      ...VERIFIED_INTERNSHIPS.map((internship) =>
+        InternshipOpportunityModel.updateOne(
+          { id: internship.id },
+          { $setOnInsert: internship },
+          { upsert: true }
+        )
+      ),
+      ...db.quizzes.map((quiz) =>
+        QuizModel.updateOne(
+          { id: quiz.id },
+          { $setOnInsert: quiz },
+          { upsert: true }
+        )
+      )
+    ]);
 
-  if (await PdfNoteModel.countDocuments() === 0) {
-    const pdfNotes = [];
-    for (const [index, subject] of subjects.entries()) {
-      const filename = `seed-${index}.pdf`;
-      const filePath = path.join(notesUploadDirectory, filename);
-      if (!fs.existsSync(filePath)) fs.writeFileSync(filePath, mockPdfBytes);
-      pdfNotes.push({
-        title: `${subject.name} Mock PDF Notes`,
-        degree: subject.degreeId,
-        specialization: subject.specializationId || 'all',
-        semester: subject.semester,
-        subjectId: subject.id,
-        fileUrl: `/uploads/notes/${filename}`,
-        fileSize: `${(mockPdfBytes.length / 1024).toFixed(1)} KB`,
-        uploadedBy: 'Smart Study Buddy Faculty'
-      });
-    }
-    await PdfNoteModel.insertMany(pdfNotes);
-    console.log(`Seeded ${pdfNotes.length} mock PDF notes.`);
+    await configCol.updateOne(
+      { key: 'phase5-catalog-sync-v1' },
+      { $set: { key: 'phase5-catalog-sync-v1', syncedAt: new Date() } },
+      { upsert: true }
+    );
+    console.log('Non-destructive Phase 5 MongoDB catalog sync completed.');
   }
 }
 
@@ -320,20 +509,37 @@ const db = {
   applications: [...INITIAL_USER_APPLICATIONS] as UserApplication[]
 };
 
-// Initialize Gemini Client
-const getGeminiClient = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY environment variable is missing.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build'
-      }
+const aiRateLimiter = createAiRateLimiter({ windowMs: 60_000, maxRequests: 25 });
+const MAX_SUMMARIZE_PDF_BYTES = 20 * 1024 * 1024;
+const summarizePdfUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_SUMMARIZE_PDF_BYTES },
+  fileFilter: (_req, file, callback) => {
+    const isPdfMime = file.mimetype === 'application/pdf' || file.mimetype === 'application/x-pdf';
+    const isPdfExt = path.extname(file.originalname || '').toLowerCase() === '.pdf';
+    if (!isPdfMime && !isPdfExt) {
+      callback(new Error('Unsupported file type. Only PDF files (.pdf) up to 20 MB are supported.'));
+      return;
     }
-  });
+    callback(null, true);
+  }
+});
+
+const optionalSummarizePdfMiddleware = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (req.is('multipart/form-data')) {
+    summarizePdfUpload.single('file')(req, res, (err: any) => {
+      if (err) {
+        const message =
+          err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+            ? 'PDF exceeds the 20 MB limit for AI summarization.'
+            : err?.message || 'Invalid PDF upload.';
+        return res.status(400).json({ error: message });
+      }
+      next();
+    });
+    return;
+  }
+  next();
 };
 
 // Helper: Normalize degree string (e.g. 'BTech' -> 'btech', 'BCA' -> 'bca')
@@ -347,8 +553,196 @@ const normalizeDegreeId = (input: string | undefined): DegreeId => {
   return 'btech';
 };
 
+const isBcryptHash = (value: string | undefined): boolean =>
+  typeof value === 'string' && /^\$2[aby]\$\d{2}\$/.test(value);
+
+const resolveUserAcademicContext = (
+  rawDegree: string | undefined,
+  rawSpecialization: string | undefined,
+  rawSemester: unknown
+) => {
+  const degreeId = normalizeDegreeId(rawDegree);
+  const degree = SUPPORTED_DEGREES.find((d) => d.id === degreeId) || SUPPORTED_DEGREES[0];
+  const maxSemesters = degree.totalSemesters || 8;
+  const parsedSemester = Number(rawSemester);
+  const semester = Number.isFinite(parsedSemester)
+    ? Math.min(Math.max(1, Math.trunc(parsedSemester)), maxSemesters)
+    : 1;
+  const validSpec = degree.specializations.find((s) => s.id === rawSpecialization);
+  const specializationId = validSpec ? validSpec.id : (degree.specializations[0]?.id || 'all');
+  return { degreeId, specializationId, semester };
+};
+
+const sanitizePlatformUser = (rawUser: any): User => {
+  const plain = typeof rawUser?.toObject === 'function' ? rawUser.toObject() : { ...rawUser };
+  const resolved = resolveUserAcademicContext(plain.degreeId, plain.specializationId, plain.semester ?? plain.bcaSemester);
+  return {
+    id: String(plain.id || plain._id || ''),
+    name: String(plain.name || ''),
+    email: String(plain.email || '').toLowerCase(),
+    role: plain.role === 'admin' ? 'admin' : 'student',
+    degreeId: resolved.degreeId,
+    specializationId: resolved.specializationId,
+    semester: resolved.semester,
+    bcaSemester: plain.bcaSemester ?? resolved.semester,
+    college: plain.college || 'Institute of Engineering & Technology',
+    targetCareer: plain.targetCareer || 'Software & AI Engineer',
+    streakDays: typeof plain.streakDays === 'number' ? plain.streakDays : 1,
+    createdAt: plain.createdAt ? new Date(plain.createdAt).toISOString() : new Date().toISOString()
+  };
+};
+
+const requireDatabase = async (res: express.Response): Promise<boolean> => {
+  await dbConnectionPromise;
+  if (mongoose.connection.readyState !== 1) {
+    res.status(503).json({ error: 'Database unavailable. Persistent storage is currently offline.' });
+    return false;
+  }
+  return true;
+};
+
+const optionalAuthenticateToken = (req: express.Request, _res: express.Response, next: express.NextFunction) => {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+  if (!token) return next();
+  try {
+    const secret = getJwtSecret();
+    const decoded = jwt.verify(token, secret);
+    (req as any).user = decoded;
+  } catch {
+    // Optional auth: ignore invalid token on public endpoints
+  }
+  next();
+};
+
+const mapPdfDocToNote = (pdf: any, subjectNameLookup: Map<string, string>): Note => ({
+  id: pdf._id ? pdf._id.toString() : String(pdf.id || ''),
+  title: String(pdf.title || 'Faculty PDF Note'),
+  subjectId: String(pdf.subjectId || ''),
+  subjectName: subjectNameLookup.get(String(pdf.subjectId || '')) || String(pdf.subjectId || 'Academic Course'),
+  degreeId: normalizeDegreeId(pdf.degree),
+  specializationId: String(pdf.specialization || 'all'),
+  semester: Number(pdf.semester) || 1,
+  module: String(pdf.module || 'PDF Study Material'),
+  topic: String(pdf.module || 'Faculty PDF Material'),
+  content: String(pdf.description || `Uploaded PDF Study Material (${pdf.fileSize || 'PDF'}). Open or download the PDF file directly.`),
+  fileType: 'pdf',
+  fileSize: String(pdf.fileSize || ''),
+  summary: String(pdf.description || `PDF uploaded by ${pdf.uploadedBy || 'Faculty'} (${pdf.fileSize || 'PDF'}).`),
+  likes: 0,
+  downloadUrl: pdf.fileUrl,
+  authorName: pdf.uploadedBy || 'Smart Study Buddy Faculty',
+  isVerified: false,
+  createdAt: pdf.uploadedAt ? new Date(pdf.uploadedAt).toISOString().split('T')[0] : new Date().toISOString().split('T')[0]
+});
+
+const attachDynamicCountsToSubjects = async (subjectsList: Subject[]): Promise<Subject[]> => {
+  if (subjectsList.length === 0) return subjectsList;
+  const [noteAgg, pdfAgg, pyqAgg] = await Promise.all([
+    NoteModel.aggregate([{ $group: { _id: '$subjectId', count: { $sum: 1 } } }]),
+    PdfNoteModel.aggregate([{ $group: { _id: '$subjectId', count: { $sum: 1 } } }]),
+    PyqModel.aggregate([{ $group: { _id: '$subjectId', count: { $sum: 1 } } }])
+  ]);
+  const noteCountMap = new Map<string, number>();
+  for (const row of [...noteAgg, ...pdfAgg]) {
+    if (row?._id) noteCountMap.set(String(row._id), (noteCountMap.get(String(row._id)) || 0) + Number(row.count || 0));
+  }
+  const pyqCountMap = new Map<string, number>();
+  for (const row of pyqAgg) {
+    if (row?._id) pyqCountMap.set(String(row._id), Number(row.count || 0));
+  }
+  return subjectsList.map((s) => ({
+    ...s,
+    notesCount: noteCountMap.get(s.id) ?? s.notesCount ?? 0,
+    pyqCount: pyqCountMap.get(s.id) ?? 0
+  }));
+};
+
+const getMergedNotesFromDb = async (degreeFilter?: DegreeId | null, semesterFilter?: number | null): Promise<Note[]> => {
+  const noteQuery: Record<string, any> = {};
+  if (degreeFilter) noteQuery.$or = [{ degreeId: degreeFilter }, { degreeId: { $exists: false } }, { degreeId: null }];
+  if (semesterFilter !== null && semesterFilter !== undefined && !isNaN(semesterFilter)) noteQuery.semester = semesterFilter;
+
+  const [catalogNotes, pdfDocs, subjectDocs] = await Promise.all([
+    NoteModel.find(noteQuery).sort({ createdAt: -1 }).lean(),
+    PdfNoteModel.find(
+      semesterFilter !== null && semesterFilter !== undefined && !isNaN(semesterFilter)
+        ? { semester: semesterFilter }
+        : {}
+    ).sort({ uploadedAt: -1 }).lean(),
+    SubjectModel.find({}, { id: 1, subjectId: 1, name: 1 }).lean()
+  ]);
+
+  const subjectMap = new Map<string, string>();
+  for (const s of subjectDocs as any[]) {
+    const sId = s.id || s.subjectId;
+    if (sId && s.name) subjectMap.set(String(sId), String(s.name));
+  }
+
+  const normalizedNotes: Note[] = (catalogNotes as any[]).map((n) => ({
+    id: String(n.id || n.noteId || n._id),
+    title: String(n.title || ''),
+    subjectId: String(n.subjectId || ''),
+    subjectName: String(n.subjectName || subjectMap.get(String(n.subjectId || '')) || 'University Studies'),
+    degreeId: n.degreeId ? normalizeDegreeId(n.degreeId) : undefined,
+    specializationId: n.specializationId || 'all',
+    semester: Number(n.semester) || 1,
+    module: String(n.module || n.topic || 'Core Concepts'),
+    topic: String(n.topic || 'Core Concepts'),
+    content: String(n.content || ''),
+    fileType: n.fileType || (n.downloadUrl || n.fileUrl ? 'pdf' : 'markdown'),
+    fileSize: n.fileSize ? String(n.fileSize) : undefined,
+    summary: n.summary,
+    flashcards: n.flashcards,
+    likes: Number(n.likes) || 0,
+    downloadUrl: n.downloadUrl || n.fileUrl,
+    authorName: String(n.authorName || n.uploadedBy || 'Smart Study Buddy Faculty'),
+    isVerified: n.isVerified ?? false,
+    createdAt: String(n.createdAt || new Date().toISOString().split('T')[0])
+  }));
+
+  const seenUrls = new Set(normalizedNotes.map((n) => n.downloadUrl).filter(Boolean));
+  for (const pdf of pdfDocs as any[]) {
+    const mapped = mapPdfDocToNote(pdf, subjectMap);
+    if (degreeFilter && mapped.degreeId !== degreeFilter) continue;
+    if (mapped.downloadUrl && seenUrls.has(mapped.downloadUrl)) continue;
+    normalizedNotes.push(mapped);
+  }
+
+  return normalizedNotes;
+};
+
+const verifyAndUpgradePassword = async (
+  candidatePassword: string,
+  storedPassword: string,
+  userId: string,
+  useMongo: boolean
+): Promise<boolean> => {
+  if (!storedPassword) return false;
+  if (isBcryptHash(storedPassword)) {
+    return bcrypt.compare(candidatePassword, storedPassword);
+  }
+  // Safe legacy plaintext support: verify and lazily upgrade to bcrypt without resetting user data
+  if (candidatePassword !== storedPassword) return false;
+  const hashed = await bcrypt.hash(candidatePassword, BCRYPT_ROUNDS);
+  if (useMongo) {
+    await PlatformUserModel.updateOne({ id: userId }, { $set: { password: hashed } });
+  } else {
+    const localUser = db.users.find((u) => u.id === userId);
+    if (localUser) localUser.password = hashed;
+  }
+  return true;
+};
+
 // Helper: Authenticate JWT Token
 const authenticateToken = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  let secret: string;
+  try {
+    secret = getJwtSecret();
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Authentication is misconfigured.' });
+  }
+
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
 
@@ -356,9 +750,12 @@ const authenticateToken = (req: express.Request, res: express.Response, next: ex
     return res.status(401).json({ error: 'Authentication required. No token provided.' });
   }
 
-  jwt.verify(token, JWT_SECRET, (err: any, decoded: any) => {
+  jwt.verify(token, secret, (err: any, decoded: any) => {
     if (err) {
-      return res.status(403).json({ error: 'Invalid or expired token.' });
+      if (err.name === 'TokenExpiredError') {
+        return res.status(401).json({ error: 'Session expired. Please log in again.', code: 'TOKEN_EXPIRED' });
+      }
+      return res.status(401).json({ error: 'Invalid authentication token.', code: 'INVALID_TOKEN' });
     }
     (req as any).user = decoded;
     next();
@@ -375,25 +772,27 @@ const verifyAdminToken = (req: express.Request, res: express.Response, next: exp
 };
 
 // ===================================================================
-// 1. DYNAMIC CURRICULUM ARCHITECTURE REST API
+// 1. DYNAMIC CURRICULUM ARCHITECTURE REST API (MongoDB Persisted)
 // ===================================================================
 
-/**
- * GET /api/curriculum/degrees
- * Fetch all supported degrees, branch specializations, semester lengths, and metadata.
- */
-app.get('/api/curriculum/degrees', (_req, res) => {
-  return res.json({ 
-    degrees: SUPPORTED_DEGREES,
-    totalDegrees: SUPPORTED_DEGREES.length
-  });
+app.get('/api/curriculum/degrees', async (_req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const docs = await DegreeModel.find().lean();
+    const degrees = docs.length > 0
+      ? docs.map((d: any) => ({ ...d, id: d.id || d.degreeId }))
+      : SUPPORTED_DEGREES;
+    return res.json({
+      degrees,
+      totalDegrees: degrees.length
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load degrees.' });
+  }
 });
 
-/**
- * GET /api/curriculum/subjects?degree=BTech&specialization=AIML&semester=3
- * Fetch filtered subjects, verified notes, and resources for the specified degree + branch + semester.
- */
-app.get('/api/curriculum/subjects', (req, res) => {
+app.get('/api/curriculum/subjects', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   try {
     const rawDegree = req.query.degree as string;
     const rawSpec = (req.query.specialization as string) || '';
@@ -403,12 +802,17 @@ app.get('/api/curriculum/subjects', (req, res) => {
     const degreeId = normalizeDegreeId(rawDegree);
     const specLower = rawSpec.toLowerCase().replace(/[^a-z0-9-]/g, '');
 
-    // 1. Filter Subjects
-    let matchedSubjects = db.subjects.filter((s) => s.degreeId === degreeId);
-
+    const subjectQuery: Record<string, any> = { degreeId };
     if (rawSemester !== null && !isNaN(rawSemester)) {
-      matchedSubjects = matchedSubjects.filter((s) => s.semester === rawSemester);
+      subjectQuery.semester = rawSemester;
     }
+
+    const dbSubjects = await SubjectModel.find(subjectQuery).sort({ semester: 1, code: 1 }).lean();
+    let matchedSubjects: Subject[] = (dbSubjects as any[]).map((s) => ({
+      ...s,
+      id: String(s.id || s.subjectId || s._id),
+      topics: Array.isArray(s.topics) ? s.topics : []
+    }));
 
     if (specLower && specLower !== 'all') {
       matchedSubjects = matchedSubjects.filter((s) => {
@@ -423,29 +827,27 @@ app.get('/api/curriculum/subjects', (req, res) => {
         (s) =>
           s.name.toLowerCase().includes(search) ||
           s.code.toLowerCase().includes(search) ||
-          s.description.toLowerCase().includes(search) ||
+          (s.description || '').toLowerCase().includes(search) ||
           s.topics.some((t) => t.toLowerCase().includes(search))
       );
     }
 
-    // 2. Filter Notes for this context
+    const allDegreeNotes = await getMergedNotesFromDb(degreeId, rawSemester);
     const subjectIds = new Set(matchedSubjects.map((s) => s.id));
-    let matchedNotes = db.notes.filter((n) => {
-      if (n.degreeId && n.degreeId !== degreeId) return false;
-      if (rawSemester !== null && n.semester !== rawSemester) return false;
+    const matchedNotes = allDegreeNotes.filter((n) => {
       if (subjectIds.has(n.subjectId)) return true;
       return !n.degreeId || n.degreeId === degreeId;
     });
 
-    // 3. Filter Resources for this context
-    let matchedResources = db.resources.filter((r) => {
-      if (r.degreeId && r.degreeId !== degreeId) return false;
-      if (rawSemester !== null && r.semester !== rawSemester) return false;
-      if (subjectIds.has(r.subjectId)) return true;
-      return !r.degreeId || r.degreeId === degreeId;
-    });
+    const subjectsWithCounts = await attachDynamicCountsToSubjects(matchedSubjects);
 
-    const degreeInfo = SUPPORTED_DEGREES.find((d) => d.id === degreeId) || SUPPORTED_DEGREES[0];
+    const resQuery: Record<string, any> = { $or: [{ degreeId }, { degreeId: { $exists: false } }, { degreeId: null }] };
+    if (rawSemester !== null && !isNaN(rawSemester)) resQuery.semester = rawSemester;
+    const dbResources = await ResourceModel.find(resQuery).sort({ createdAt: -1 }).lean();
+    const matchedResources = (dbResources as any[]).map((r) => ({ ...r, id: String(r.id || r.resourceId || r._id) }));
+
+    const degreeDoc = await DegreeModel.findOne({ $or: [{ id: degreeId }, { degreeId }] }).lean();
+    const degreeInfo = degreeDoc ? { ...degreeDoc, id: (degreeDoc as any).id || (degreeDoc as any).degreeId } : (SUPPORTED_DEGREES.find((d) => d.id === degreeId) || SUPPORTED_DEGREES[0]);
     const semestersList = DEGREE_SEMESTERS[degreeId] || DEGREE_SEMESTERS['btech'];
 
     return res.json({
@@ -453,7 +855,7 @@ app.get('/api/curriculum/subjects', (req, res) => {
       specialization: rawSpec || 'all',
       semester: rawSemester,
       semesters: semestersList,
-      subjects: matchedSubjects,
+      subjects: subjectsWithCounts,
       notes: matchedNotes,
       resources: matchedResources
     });
@@ -463,51 +865,46 @@ app.get('/api/curriculum/subjects', (req, res) => {
   }
 });
 
-/**
- * GET /api/semesters?degree=btech
- * Fetch semesters for a specific degree
- */
 app.get('/api/semesters', (req, res) => {
   const degreeId = normalizeDegreeId(req.query.degree as string);
   const list = DEGREE_SEMESTERS[degreeId] || DEGREE_SEMESTERS['btech'];
   return res.json({ semesters: list, degreeId });
 });
 
-/**
- * GET /api/subjects
- * General subjects lookup
- */
-app.get('/api/subjects', (req, res) => {
-  const degreeId = req.query.degree ? normalizeDegreeId(req.query.degree as string) : null;
-  const semester = req.query.semester ? Number(req.query.semester) : null;
-  const specialization = req.query.specialization ? String(req.query.specialization).toLowerCase() : null;
+app.get('/api/subjects', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const degreeId = req.query.degree ? normalizeDegreeId(req.query.degree as string) : null;
+    const semester = req.query.semester ? Number(req.query.semester) : null;
+    const specialization = req.query.specialization ? String(req.query.specialization).toLowerCase() : null;
 
-  let list = [...db.subjects];
+    const query: Record<string, any> = {};
+    if (degreeId) query.degreeId = degreeId;
+    if (semester && !isNaN(semester)) query.semester = semester;
 
-  if (degreeId) {
-    list = list.filter((s) => s.degreeId === degreeId);
-  }
-  if (semester) {
-    list = list.filter((s) => s.semester === semester);
-  }
-  if (specialization && specialization !== 'all') {
-    list = list.filter((s) => !s.specializationId || s.specializationId === 'all' || s.specializationId.toLowerCase() === specialization);
-  }
+    const docs = await SubjectModel.find(query).sort({ semester: 1, code: 1 }).lean();
+    let list = (docs as any[]).map((s) => ({ ...s, id: String(s.id || s.subjectId || s._id) }));
 
-  return res.json({ subjects: list });
+    if (specialization && specialization !== 'all') {
+      list = list.filter((s) => !s.specializationId || s.specializationId === 'all' || s.specializationId.toLowerCase() === specialization);
+    }
+
+    const subjectsWithCounts = await attachDynamicCountsToSubjects(list);
+    return res.json({ subjects: subjectsWithCounts });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load subjects.' });
+  }
 });
 
-app.get('/api/subjects/:id', (req, res) => {
-  const subject = db.subjects.find((s) => s.id === req.params.id);
+app.get('/api/subjects/:id', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const subject = await SubjectModel.findOne({ $or: [{ id: req.params.id }, { subjectId: req.params.id }] }).lean();
   if (!subject) return res.status(404).json({ error: 'Subject not found.' });
-  return res.json({ subject });
+  return res.json({ subject: { ...subject, id: (subject as any).id || (subject as any).subjectId } });
 });
 
-/**
- * POST /api/subjects
- * Faculty Admin: Create a new subject under a specific Degree + Specialization + Semester
- */
-app.post('/api/subjects', (req, res) => {
+app.post('/api/subjects', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   try {
     const { code, name, degreeId, specializationId, semester, description, credits, topics, iconName } = req.body;
     if (!name || !code || !degreeId || !semester) {
@@ -516,13 +913,27 @@ app.post('/api/subjects', (req, res) => {
 
     const validatedDegree = normalizeDegreeId(degreeId);
     const validatedSem = Math.min(Math.max(1, Number(semester) || 1), 10);
+    const cleanCode = String(code).toUpperCase().trim();
+    const spec = specializationId || 'all';
 
-    const newSubject: Subject = {
-      id: `sub-${Date.now()}`,
-      code: String(code).toUpperCase().trim(),
+    const duplicate = await SubjectModel.findOne({
+      degreeId: validatedDegree,
+      code: cleanCode,
+      semester: validatedSem,
+      specializationId: spec
+    }).lean();
+    if (duplicate) {
+      return res.status(409).json({ error: `Subject ${cleanCode} already exists in ${validatedDegree.toUpperCase()} Semester ${validatedSem}.` });
+    }
+
+    const newId = `sub-${Date.now()}`;
+    const created = await SubjectModel.create({
+      id: newId,
+      subjectId: newId,
+      code: cleanCode,
       name: String(name).trim(),
       degreeId: validatedDegree,
-      specializationId: specializationId || 'all',
+      specializationId: spec,
       semester: validatedSem,
       description: description || `Curriculum subject for ${validatedDegree.toUpperCase()} Semester ${validatedSem}`,
       credits: Number(credits) || 4,
@@ -530,10 +941,9 @@ app.post('/api/subjects', (req, res) => {
       notesCount: 0,
       pyqCount: 0,
       iconName: iconName || 'BookOpen'
-    };
+    });
 
-    db.subjects.unshift(newSubject);
-    return res.status(201).json({ subject: newSubject, message: 'Subject created successfully in university catalog.' });
+    return res.status(201).json({ subject: created.toJSON(), message: 'Subject created successfully in university catalog.' });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to create subject.' });
   }
@@ -542,233 +952,487 @@ app.post('/api/subjects', (req, res) => {
 // ==========================================
 // 2. AUTHENTICATION & USER PROFILE
 // ==========================================
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', async (req, res) => {
   try {
-    const { name, email, password, role, degreeId, specializationId, semester, bcaSemester, college, targetCareer } = req.body;
-    if (!name || !email || !password) {
+    await dbConnectionPromise;
+    const { name, email, password, degreeId, specializationId, semester, bcaSemester, college, targetCareer } = req.body;
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const rawPassword = typeof password === 'string' ? password : '';
+
+    if (!cleanName || !normalizedEmail || !rawPassword) {
       return res.status(400).json({ error: 'Name, email, and password are required.' });
     }
-
-    const existingUser = db.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-    if (existingUser) {
-      return res.status(400).json({ error: 'An account with this email already exists.' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (rawPassword.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
     }
 
-    const resolvedDegree = normalizeDegreeId(degreeId);
-    const semNum = Number(semester || bcaSemester) || 1;
-    const validatedSemester = Math.min(Math.max(1, semNum), 10);
+    // Fail early if JWT_SECRET is not configured before creating records
+    getJwtSecret();
 
-    const newUser: User = {
+    const resolved = resolveUserAcademicContext(degreeId, specializationId, semester ?? bcaSemester);
+    const hashedPassword = await bcrypt.hash(rawPassword, BCRYPT_ROUNDS);
+    const mongoReady = mongoose.connection.readyState === 1;
+
+    if (mongoReady) {
+      const existingUser = await PlatformUserModel.findOne({ email: normalizedEmail }).lean();
+      if (existingUser) {
+        return res.status(409).json({ error: 'An account with this email already exists.' });
+      }
+
+      const created = await PlatformUserModel.create({
+        id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: cleanName,
+        email: normalizedEmail,
+        password: hashedPassword,
+        role: 'student',
+        degreeId: resolved.degreeId,
+        specializationId: resolved.specializationId,
+        semester: resolved.semester,
+        bcaSemester: resolved.semester,
+        college: typeof college === 'string' && college.trim() ? college.trim() : 'Institute of Engineering & Technology',
+        targetCareer: typeof targetCareer === 'string' && targetCareer.trim() ? targetCareer.trim() : 'Software & AI Engineer',
+        streakDays: 1
+      });
+
+      const safeUser = sanitizePlatformUser(created);
+      const token = signAuthToken({ id: safeUser.id, email: safeUser.email, role: 'student' });
+      return res.status(201).json({ user: { ...safeUser, token } });
+    }
+
+    if (process.env.MONGODB_URI) {
+      return res.status(503).json({ error: 'Database unavailable. Unable to register student account right now.' });
+    }
+
+    const existingLocal = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+    if (existingLocal) {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
+    }
+
+    const newLocalUser = {
       id: `u-${Date.now()}`,
-      name,
-      email,
-      role: role === 'admin' ? ('admin' as const) : ('student' as const),
-      degreeId: resolvedDegree,
-      specializationId: specializationId || 'aiml',
-      semester: validatedSemester,
-      bcaSemester: validatedSemester,
-      college: college || 'National Institute of Technology',
-      targetCareer: targetCareer || 'AI Software Engineer',
+      name: cleanName,
+      email: normalizedEmail,
+      password: hashedPassword,
+      role: 'student' as const,
+      degreeId: resolved.degreeId,
+      specializationId: resolved.specializationId,
+      semester: resolved.semester,
+      bcaSemester: resolved.semester,
+      college: typeof college === 'string' && college.trim() ? college.trim() : 'Institute of Engineering & Technology',
+      targetCareer: typeof targetCareer === 'string' && targetCareer.trim() ? targetCareer.trim() : 'Software & AI Engineer',
       streakDays: 1,
       createdAt: new Date().toISOString()
     };
+    db.users.push(newLocalUser);
 
-    // Store in-memory
-    (db.users as any).push({ ...newUser, password });
-
-    const token = jwt.sign({ id: newUser.id, email: newUser.email, role: newUser.role }, JWT_SECRET, { expiresIn: '7d' });
-    return res.status(201).json({ user: { ...newUser, token } });
+    const safeUser = sanitizePlatformUser(newLocalUser);
+    const token = signAuthToken({ id: safeUser.id, email: safeUser.email, role: 'student' });
+    return res.status(201).json({ user: { ...safeUser, token } });
   } catch (err: any) {
+    if (err instanceof AuthConfigError) {
+      return res.status(500).json({ error: err.message });
+    }
+    if (err?.code === 11000) {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
+    }
     return res.status(500).json({ error: err.message || 'Registration failed.' });
   }
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   try {
+    await dbConnectionPromise;
     const { email, password } = req.body;
-    if (!email || !password) {
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const rawPassword = typeof password === 'string' ? password : '';
+
+    if (!normalizedEmail || !rawPassword) {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
-    const user = db.users.find((u) => u.email.toLowerCase() === email.toLowerCase() && u.password === password);
-    if (!user) {
+    getJwtSecret();
+    const mongoReady = mongoose.connection.readyState === 1;
+
+    if (mongoReady) {
+      const user = await PlatformUserModel.findOne({ email: normalizedEmail });
+      if (!user) {
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+      if (user.role !== 'student') {
+        return res.status(403).json({ error: 'Please sign in through the Faculty Admin Portal.' });
+      }
+      const valid = await verifyAndUpgradePassword(rawPassword, user.password, user.id, true);
+      if (!valid) {
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+
+      const safeUser = sanitizePlatformUser(user);
+      const token = signAuthToken({ id: safeUser.id, email: safeUser.email, role: 'student' });
+      return res.json({ user: { ...safeUser, token } });
+    }
+
+    const localUser = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+    if (!localUser) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    if (localUser.role !== 'student') {
+      return res.status(403).json({ error: 'Please sign in through the Faculty Admin Portal.' });
+    }
+    const valid = await verifyAndUpgradePassword(rawPassword, localUser.password, localUser.id, false);
+    if (!valid) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
-    const { password: _, ...userWithoutPass } = user;
-    const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
-
-    return res.json({ user: { ...userWithoutPass, token } });
+    const safeUser = sanitizePlatformUser(localUser);
+    const token = signAuthToken({ id: safeUser.id, email: safeUser.email, role: 'student' });
+    return res.json({ user: { ...safeUser, token } });
   } catch (err: any) {
+    if (err instanceof AuthConfigError) {
+      return res.status(500).json({ error: err.message });
+    }
     return res.status(500).json({ error: err.message || 'Login failed.' });
   }
 });
 
-app.post('/api/auth/admin/login', (req, res) => {
+app.post('/api/auth/admin/login', async (req, res) => {
   try {
+    await dbConnectionPromise;
     const { email, password } = req.body;
-    if (!email || !password) {
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const rawPassword = typeof password === 'string' ? password : '';
+
+    if (!normalizedEmail || !rawPassword) {
       return res.status(400).json({ error: 'Admin email and master password are required.' });
+    }
+
+    getJwtSecret();
+    const mongoReady = mongoose.connection.readyState === 1;
+
+    if (mongoReady) {
+      const user = await PlatformUserModel.findOne({ email: normalizedEmail, role: 'admin' });
+      if (!user) {
+        return res.status(401).json({ error: 'Invalid admin credentials.' });
+      }
+      const valid = await verifyAndUpgradePassword(rawPassword, user.password, user.id, true);
+      if (!valid) {
+        return res.status(401).json({ error: 'Invalid admin credentials.' });
+      }
+
+      const safeUser = sanitizePlatformUser(user);
+      const token = signAuthToken({ id: safeUser.id, email: safeUser.email, role: 'admin' });
+      return res.json({ user: { ...safeUser, token } });
     }
 
     const user = db.users.find((candidate) =>
       candidate.role === 'admin' &&
-      candidate.email.toLowerCase() === email.toLowerCase() &&
-      candidate.password === password
+      candidate.email.toLowerCase() === normalizedEmail
     );
     if (!user) return res.status(401).json({ error: 'Invalid admin credentials.' });
+    const valid = await verifyAndUpgradePassword(rawPassword, user.password, user.id, false);
+    if (!valid) return res.status(401).json({ error: 'Invalid admin credentials.' });
 
-    const { password: _, ...userWithoutPass } = user;
-    const token = jwt.sign({ id: user.id, email: user.email, role: 'admin' }, JWT_SECRET, { expiresIn: '7d' });
-    return res.json({ user: { ...userWithoutPass, token } });
+    const safeUser = sanitizePlatformUser(user);
+    const token = signAuthToken({ id: safeUser.id, email: safeUser.email, role: 'admin' });
+    return res.json({ user: { ...safeUser, token } });
   } catch (err: any) {
+    if (err instanceof AuthConfigError) {
+      return res.status(500).json({ error: err.message });
+    }
     return res.status(500).json({ error: err.message || 'Admin login failed.' });
   }
 });
 
-app.get('/api/auth/admin/me', verifyAdminToken, (_req, res) => {
-  return res.json({ authorized: true });
+app.post('/api/auth/logout', (_req, res) => {
+  return res.json({ success: true });
+});
+
+app.get('/api/auth/admin/me', verifyAdminToken, async (req, res) => {
+  await dbConnectionPromise;
+  const userId = (req as any).user.id;
+  if (mongoose.connection.readyState === 1) {
+    const admin = await PlatformUserModel.findOne({ id: userId, role: 'admin' }).lean();
+    if (!admin) return res.status(401).json({ error: 'Admin account not found.' });
+    return res.json({ authorized: true, user: sanitizePlatformUser(admin) });
+  }
+  const admin = db.users.find((u) => u.id === userId && u.role === 'admin');
+  if (!admin) return res.status(401).json({ error: 'Admin account not found.' });
+  return res.json({ authorized: true, user: sanitizePlatformUser(admin) });
 });
 
 // ==========================================
 // ADMIN MANAGEMENT SUITE
 // ==========================================
 app.get('/api/admin/analytics', verifyAdminToken, async (_req, res) => {
-  const mongoReady = mongoose.connection.readyState === 1;
-  const [students, courses, pdfs, resources] = mongoReady
-    ? await Promise.all([
-      PlatformUserModel.countDocuments({ role: 'student' }),
-      mongoose.connection.db!.collection('subjects').countDocuments(),
-      mongoose.connection.db!.collection('notes').countDocuments(),
-      mongoose.connection.db!.collection('resources').countDocuments()
-    ])
-    : [db.users.filter((user) => user.role === 'student').length, db.subjects.length, 0, db.resources.length];
+  if (!(await requireDatabase(res))) return;
+  const [students, courses, pdfs, pyqs, resources] = await Promise.all([
+    PlatformUserModel.countDocuments({ role: 'student' }),
+    SubjectModel.countDocuments(),
+    PdfNoteModel.countDocuments(),
+    PyqModel.countDocuments(),
+    ResourceModel.countDocuments()
+  ]);
   return res.json({
     students,
     courses,
     resources,
-    pdfs
+    pdfs,
+    pyqs
   });
 });
 
-app.get('/api/admin/degrees', verifyAdminToken, (_req, res) => {
-  return res.json({ degrees: SUPPORTED_DEGREES });
+app.get('/api/admin/degrees', verifyAdminToken, async (_req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const docs = await DegreeModel.find().lean();
+  const degrees = docs.length > 0 ? docs.map((d: any) => ({ ...d, id: d.id || d.degreeId })) : SUPPORTED_DEGREES;
+  return res.json({ degrees });
 });
 
-app.get('/api/admin/students', verifyAdminToken, (_req, res) => {
-  return res.json({ students: db.users.filter((user) => user.role === 'student').map(({ password: _password, ...user }) => user) });
+app.get('/api/admin/students', verifyAdminToken, async (_req, res) => {
+  await dbConnectionPromise;
+  if (mongoose.connection.readyState === 1) {
+    const students = await PlatformUserModel.find({ role: 'student' }).sort({ createdAt: -1 }).lean();
+    return res.json({ students: students.map((student) => sanitizePlatformUser(student)) });
+  }
+  return res.json({ students: db.users.filter((user) => user.role === 'student').map((student) => sanitizePlatformUser(student)) });
 });
 
-app.delete('/api/admin/students/:id', verifyAdminToken, (req, res) => {
+app.delete('/api/admin/students/:id', verifyAdminToken, async (req, res) => {
+  await dbConnectionPromise;
+  if (mongoose.connection.readyState === 1) {
+    const deleted = await PlatformUserModel.findOneAndDelete({ id: req.params.id, role: 'student' });
+    if (!deleted) return res.status(404).json({ error: 'Student not found.' });
+    return res.json({ success: true });
+  }
   const index = db.users.findIndex((user) => user.id === req.params.id && user.role === 'student');
   if (index === -1) return res.status(404).json({ error: 'Student not found.' });
   db.users.splice(index, 1);
   return res.json({ success: true });
 });
 
-app.get('/api/admin/resources', verifyAdminToken, (_req, res) => {
-  if (mongoose.connection.readyState !== 1) return res.json({ resources: db.resources });
-  return mongoose.connection.db!.collection('resources').find().sort({ seededAt: -1 }).toArray().then((resources) => res.json({ resources: resources.map((resource: any) => ({ ...resource, id: resource.id || resource.resourceId })) }));
+app.get('/api/admin/resources', verifyAdminToken, async (_req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const resources = await ResourceModel.find().sort({ seededAt: -1, createdAt: -1 }).lean();
+  return res.json({ resources: (resources as any[]).map((resource) => ({ ...resource, id: String(resource.id || resource.resourceId || resource._id) })) });
 });
 
 app.post('/api/admin/resources', verifyAdminToken, async (req, res) => {
-  if (mongoose.connection.readyState !== 1) return res.status(503).json({ error: 'MongoDB is unavailable.' });
-  const { title, channelName, type, language, playlistUrl, embedUrl, subjectId, tags, degreeId, specializationId, semester, description } = req.body;
-  const subject = db.subjects.find((item) => item.id === subjectId);
-  if (!title || !channelName || !playlistUrl || !subjectId) return res.status(400).json({ error: 'Title, channel, URL, and subject are required.' });
-  const resource = { resourceId: `resource-${Date.now()}`, title, channelName, type: type || 'youtube_playlist', language: language || 'Hindi', playlistUrl, embedUrl: embedUrl || playlistUrl, tags: Array.isArray(tags) ? tags : [], subjectId, subjectName: subject?.name || 'Academic Resource', degreeId: degreeId || subject?.degreeId, specializationId: specializationId || subject?.specializationId || 'all', semester: Number(semester || subject?.semester || 1), category: 'Video Tutorial', link: playlistUrl, description: description || `Hindi playlist by ${channelName}`, uploadedBy: (req as any).user.email, verified: true, createdAt: new Date() };
-  await mongoose.connection.db!.collection('resources').insertOne(resource);
-  return res.status(201).json({ resource });
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, channelName, category, type, language, playlistUrl, link, embedUrl, subjectId, tags, degreeId, specializationId, semester, description } = req.body;
+    const rawUrl = String(playlistUrl || link || '').trim();
+    if (!title || !rawUrl || !subjectId) {
+      return res.status(400).json({ error: 'Title, URL, and subject are required.' });
+    }
+    if (!isValidHttpUrl(rawUrl)) {
+      return res.status(400).json({ error: 'Please provide a valid http:// or https:// resource URL.' });
+    }
+
+    const subject = await SubjectModel.findOne({ $or: [{ id: subjectId }, { subjectId }] }).lean() as any;
+    const resolvedType = type || 'youtube_playlist';
+    const resolvedCategory = category || (resolvedType === 'reference_book' ? 'Book' : resolvedType === 'documentation' ? 'PDF Note' : 'Video Tutorial');
+    const isYouTube = resolvedType === 'youtube_playlist' || resolvedType === 'youtube_video';
+    const computedEmbed = embedUrl ? String(embedUrl).trim() : (isYouTube ? deriveYouTubeEmbedUrl(rawUrl) : rawUrl);
+
+    const newId = `resource-${Date.now()}`;
+    const created = await ResourceModel.create({
+      id: newId,
+      resourceId: newId,
+      title: String(title).trim(),
+      channelName: String(channelName || 'Academic Reference').trim(),
+      type: resolvedType,
+      language: language || 'English',
+      playlistUrl: rawUrl,
+      embedUrl: computedEmbed,
+      tags: Array.isArray(tags) ? tags : [],
+      subjectId,
+      subjectName: subject?.name || 'Academic Resource',
+      degreeId: degreeId ? normalizeDegreeId(degreeId) : subject?.degreeId,
+      specializationId: specializationId || subject?.specializationId || 'all',
+      semester: Number(semester || subject?.semester || 1),
+      category: resolvedCategory,
+      link: rawUrl,
+      description: description ? String(description).trim() : `${resolvedCategory} for ${subject?.name || 'curriculum study'}`,
+      uploadedBy: (req as any).user.email,
+      verified: false,
+      seededAt: new Date()
+    });
+    return res.status(201).json({ resource: created.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to save resource.' });
+  }
 });
 
 app.put('/api/admin/resources/:id', verifyAdminToken, async (req, res) => {
-  if (mongoose.connection.readyState !== 1) return res.status(503).json({ error: 'MongoDB is unavailable.' });
-  const result = await mongoose.connection.db!.collection('resources').findOneAndUpdate({ $or: [{ resourceId: req.params.id }, { id: req.params.id }] }, { $set: req.body }, { returnDocument: 'after' });
-  if (!result.value) return res.status(404).json({ error: 'Resource not found.' });
-  return res.json({ resource: result.value });
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, channelName, category, playlistUrl, link, embedUrl, subjectId, tags, language, type, description } = req.body;
+    const updates: Record<string, any> = {};
+    if (title !== undefined) updates.title = String(title).trim();
+    if (channelName !== undefined) updates.channelName = String(channelName).trim();
+    if (category !== undefined) updates.category = String(category).trim();
+
+    const incomingUrl = playlistUrl !== undefined ? String(playlistUrl).trim() : (link !== undefined ? String(link).trim() : undefined);
+    if (incomingUrl !== undefined) {
+      if (!isValidHttpUrl(incomingUrl)) {
+        return res.status(400).json({ error: 'Please provide a valid http:// or https:// resource URL.' });
+      }
+      updates.playlistUrl = incomingUrl;
+      updates.link = incomingUrl;
+      if (embedUrl === undefined) {
+        updates.embedUrl = type === 'reference_book' || type === 'documentation' ? incomingUrl : deriveYouTubeEmbedUrl(incomingUrl);
+      }
+    }
+    if (embedUrl !== undefined) updates.embedUrl = String(embedUrl).trim();
+    if (subjectId !== undefined) {
+      updates.subjectId = subjectId;
+      const subject = await SubjectModel.findOne({ $or: [{ id: subjectId }, { subjectId }] }).lean() as any;
+      if (subject) {
+        updates.subjectName = subject.name;
+        updates.degreeId = subject.degreeId;
+        updates.specializationId = subject.specializationId || 'all';
+        updates.semester = subject.semester;
+      }
+    }
+    if (tags !== undefined) updates.tags = Array.isArray(tags) ? tags : [];
+    if (language !== undefined) updates.language = language;
+    if (type !== undefined) updates.type = type;
+    if (description !== undefined) updates.description = description;
+
+    const updated = await ResourceModel.findOneAndUpdate(
+      { $or: [{ id: req.params.id }, { resourceId: req.params.id }] },
+      { $set: updates },
+      { new: true }
+    );
+    if (!updated) return res.status(404).json({ error: 'Resource not found.' });
+    return res.json({ resource: updated.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to update resource.' });
+  }
 });
 
 app.delete('/api/admin/resources/:id', verifyAdminToken, async (req, res) => {
-  if (mongoose.connection.readyState !== 1) return res.status(503).json({ error: 'MongoDB is unavailable.' });
-  const result = await mongoose.connection.db!.collection('resources').deleteOne({ $or: [{ resourceId: req.params.id }, { id: req.params.id }] });
+  if (!(await requireDatabase(res))) return;
+  const result = await ResourceModel.deleteOne({ $or: [{ resourceId: req.params.id }, { id: req.params.id }] });
   if (!result.deletedCount) return res.status(404).json({ error: 'Resource not found.' });
   return res.json({ success: true });
 });
 
-app.get('/api/admin/subjects', verifyAdminToken, (_req, res) => {
-  return res.json({ subjects: db.subjects });
+app.get('/api/admin/subjects', verifyAdminToken, async (_req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const docs = await SubjectModel.find().sort({ degreeId: 1, semester: 1, code: 1 }).lean();
+  return res.json({ subjects: (docs as any[]).map((s) => ({ ...s, id: String(s.id || s.subjectId || s._id) })) });
 });
 
-app.post('/api/admin/subjects', verifyAdminToken, (req, res) => {
-  const { code, name, degreeId, specializationId, semester, description, credits, topics } = req.body;
-  if (!code || !name || !degreeId || !semester) {
-    return res.status(400).json({ error: 'Code, name, degree, and semester are required.' });
+app.post('/api/admin/subjects', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { code, name, degreeId, specializationId, semester, description, credits, topics } = req.body;
+    if (!code || !name || !degreeId || !semester) {
+      return res.status(400).json({ error: 'Code, name, degree, and semester are required.' });
+    }
+    const cleanCode = String(code).trim().toUpperCase();
+    const normDegree = normalizeDegreeId(degreeId);
+    const semNum = Math.min(Math.max(1, Number(semester) || 1), 10);
+    const spec = specializationId || 'all';
+
+    const duplicate = await SubjectModel.findOne({ degreeId: normDegree, code: cleanCode, semester: semNum, specializationId: spec }).lean();
+    if (duplicate) {
+      return res.status(409).json({ error: `Subject ${cleanCode} already exists in ${normDegree.toUpperCase()} Semester ${semNum}.` });
+    }
+
+    const newId = `subject-${Date.now()}`;
+    const created = await SubjectModel.create({
+      id: newId,
+      subjectId: newId,
+      code: cleanCode,
+      name: String(name).trim(),
+      degreeId: normDegree,
+      specializationId: spec,
+      semester: semNum,
+      description: description || '',
+      credits: Number(credits) || 3,
+      topics: Array.isArray(topics) ? topics : String(topics || '').split(',').map((topic) => topic.trim()).filter(Boolean),
+      notesCount: 0,
+      pyqCount: 0
+    });
+    return res.status(201).json({ subject: created.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to create subject.' });
   }
-  const subject: Subject = {
-    id: `subject-${Date.now()}`,
-    code: String(code).trim(),
-    name: String(name).trim(),
-    degreeId: normalizeDegreeId(degreeId),
-    specializationId: specializationId || 'all',
-    semester: Number(semester),
-    description: description || '',
-    credits: Number(credits) || 3,
-    topics: Array.isArray(topics) ? topics : String(topics || '').split(',').map((topic) => topic.trim()).filter(Boolean),
-    notesCount: 0,
-    pyqCount: 0
-  };
-  db.subjects.unshift(subject);
-  return res.status(201).json({ subject });
 });
 
-app.put('/api/admin/subjects/:id', verifyAdminToken, (req, res) => {
-  const subject = db.subjects.find((item) => item.id === req.params.id);
-  if (!subject) return res.status(404).json({ error: 'Subject not found.' });
-  const { code, name, degreeId, specializationId, semester, description, credits, topics } = req.body;
-  if (code !== undefined) subject.code = String(code).trim();
-  if (name !== undefined) subject.name = String(name).trim();
-  if (degreeId !== undefined) subject.degreeId = normalizeDegreeId(degreeId);
-  if (specializationId !== undefined) subject.specializationId = specializationId;
-  if (semester !== undefined) subject.semester = Number(semester);
-  if (description !== undefined) subject.description = description;
-  if (credits !== undefined) subject.credits = Number(credits);
-  if (topics !== undefined) subject.topics = Array.isArray(topics) ? topics : String(topics).split(',').map((topic) => topic.trim()).filter(Boolean);
-  return res.json({ subject });
+app.put('/api/admin/subjects/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { code, name, degreeId, specializationId, semester, description, credits, topics } = req.body;
+    const updates: Record<string, any> = {};
+    if (code !== undefined) updates.code = String(code).trim().toUpperCase();
+    if (name !== undefined) updates.name = String(name).trim();
+    if (degreeId !== undefined) updates.degreeId = normalizeDegreeId(degreeId);
+    if (specializationId !== undefined) updates.specializationId = specializationId || 'all';
+    if (semester !== undefined) updates.semester = Math.min(Math.max(1, Number(semester) || 1), 10);
+    if (description !== undefined) updates.description = description;
+    if (credits !== undefined) updates.credits = Number(credits) || 3;
+    if (topics !== undefined) {
+      updates.topics = Array.isArray(topics) ? topics : String(topics).split(',').map((topic) => topic.trim()).filter(Boolean);
+    }
+    const updated = await SubjectModel.findOneAndUpdate(
+      { $or: [{ id: req.params.id }, { subjectId: req.params.id }] },
+      { $set: updates },
+      { new: true }
+    );
+    if (!updated) return res.status(404).json({ error: 'Subject not found.' });
+    return res.json({ subject: updated.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to update subject.' });
+  }
 });
 
-app.delete('/api/admin/subjects/:id', verifyAdminToken, (req, res) => {
-  const index = db.subjects.findIndex((item) => item.id === req.params.id);
-  if (index === -1) return res.status(404).json({ error: 'Subject not found.' });
-  db.subjects.splice(index, 1);
+app.delete('/api/admin/subjects/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const result = await SubjectModel.deleteOne({ $or: [{ id: req.params.id }, { subjectId: req.params.id }] });
+  if (!result.deletedCount) return res.status(404).json({ error: 'Subject not found.' });
   return res.json({ success: true });
 });
 
 app.get('/api/admin/notes', verifyAdminToken, async (_req, res) => {
-  if (mongoose.connection.readyState !== 1) return res.json({ notes: [] });
+  if (!(await requireDatabase(res))) return;
   const notes = await PdfNoteModel.find().sort({ uploadedAt: -1 }).lean();
   return res.json({ notes });
 });
 
-app.post('/api/admin/notes/upload', verifyAdminToken, pdfUpload.single('file'), async (req, res) => {
+app.post('/api/admin/notes/upload', verifyAdminToken, handlePdfUploadMiddleware(pdfUpload), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'A PDF file is required.' });
-    if (mongoose.connection.readyState !== 1) {
-      fs.unlinkSync(req.file.path);
-      return res.status(503).json({ error: 'MongoDB is required to save uploaded notes.' });
+    if (!(await requireDatabase(res))) {
+      if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      return;
     }
-    const { title, degree, specialization, semester, subjectId } = req.body;
-    if (!title || !degree || !specialization || !semester || !subjectId) {
+    if (!hasPdfMagicHeader(req.file.path)) {
       fs.unlinkSync(req.file.path);
-      return res.status(400).json({ error: 'Title, degree, specialization, semester, and subject are required.' });
+      return res.status(400).json({ error: 'Invalid PDF file content. File must begin with a valid %PDF- header.' });
+    }
+    const { title, degree, degreeId, specialization, specializationId, semester, subjectId, module: noteModule, description } = req.body;
+    const resolvedDegree = degreeId || degree;
+    const resolvedSpec = specializationId || specialization || 'all';
+    if (!title || !resolvedDegree || !semester || !subjectId) {
+      fs.unlinkSync(req.file.path);
+      return res.status(400).json({ error: 'Title, degree, semester, and subject are required.' });
     }
     const note = await PdfNoteModel.create({
-      title,
-      degree,
-      specialization,
-      semester: Number(semester),
-      subjectId,
+      title: String(title).trim(),
+      degree: normalizeDegreeId(String(resolvedDegree)),
+      specialization: String(resolvedSpec).trim() || 'all',
+      semester: Math.min(Math.max(1, Number(semester) || 1), 10),
+      subjectId: String(subjectId).trim(),
+      module: noteModule ? String(noteModule).trim() : 'General Module',
+      description: description ? String(description).trim() : '',
       fileUrl: `/uploads/notes/${req.file.filename}`,
-      fileSize: `${(req.file.size / (1024 * 1024)).toFixed(2)} MB`,
+      fileSize: formatFileSize(req.file.size),
       uploadedBy: (req as any).user.email
     });
     return res.status(201).json({ note });
@@ -779,96 +1443,314 @@ app.post('/api/admin/notes/upload', verifyAdminToken, pdfUpload.single('file'), 
 });
 
 app.delete('/api/admin/notes/:id', verifyAdminToken, async (req, res) => {
-  if (mongoose.connection.readyState !== 1) return res.status(503).json({ error: 'MongoDB is unavailable.' });
+  if (!(await requireDatabase(res))) return;
   const note = await PdfNoteModel.findByIdAndDelete(req.params.id);
   if (!note) return res.status(404).json({ error: 'PDF note not found.' });
-  const filePath = path.join(process.cwd(), note.fileUrl.replace(/^\//, ''));
-  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  const filePath = safeResolveUploadPath(note.fileUrl);
+  if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
   return res.json({ success: true });
 });
 
 app.put('/api/admin/notes/:id', verifyAdminToken, async (req, res) => {
-  if (mongoose.connection.readyState !== 1) return res.status(503).json({ error: 'MongoDB is unavailable.' });
-  const { title, degree, specialization, semester, subjectId } = req.body;
-  const note = await PdfNoteModel.findByIdAndUpdate(req.params.id, { title, degree, specialization, semester: Number(semester), subjectId }, { new: true, runValidators: true });
-  if (!note) return res.status(404).json({ error: 'PDF note not found.' });
-  return res.json({ note });
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, degree, degreeId, specialization, specializationId, semester, subjectId, module: noteModule, description } = req.body;
+    const updates: Record<string, any> = {};
+    if (title !== undefined) updates.title = String(title).trim();
+    if (degreeId !== undefined || degree !== undefined) updates.degree = normalizeDegreeId(String(degreeId || degree));
+    if (specializationId !== undefined || specialization !== undefined) updates.specialization = String(specializationId || specialization || 'all').trim();
+    if (semester !== undefined) updates.semester = Math.min(Math.max(1, Number(semester) || 1), 10);
+    if (subjectId !== undefined) updates.subjectId = String(subjectId).trim();
+    if (noteModule !== undefined) updates.module = String(noteModule).trim() || 'General Module';
+    if (description !== undefined) updates.description = String(description).trim();
+
+    const note = await PdfNoteModel.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true, runValidators: true });
+    if (!note) return res.status(404).json({ error: 'PDF note not found.' });
+    return res.json({ note });
+  } catch (err: any) {
+    const status = err?.name === 'ValidationError' ? 400 : 500;
+    return res.status(status).json({ error: err.message || 'Failed to update PDF note.' });
+  }
 });
 
-app.get('/api/auth/me', authenticateToken, (req, res) => {
+// ==========================================
+// 2B. PREVIOUS YEAR QUESTION PAPERS (PYQ) REST ROUTES (MongoDB Persisted)
+// ==========================================
+app.get('/api/pyqs', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { degree, specialization, semester, subjectId, examYear, examType, search } = req.query;
+    const query: Record<string, any> = {};
+    if (degree) query.degreeId = normalizeDegreeId(String(degree));
+    if (semester) query.semester = Number(semester);
+    if (subjectId) query.subjectId = String(subjectId);
+    if (examYear) query.examYear = Number(examYear);
+    if (examType && examType !== 'all') query.examType = String(examType);
+
+    const docs = await PyqModel.find(query).sort({ examYear: -1, uploadedAt: -1 }).lean();
+    let list = (docs as any[]).map((p) => ({ ...p, id: String(p.id || p._id) }));
+
+    if (specialization && String(specialization).toLowerCase() !== 'all') {
+      const targetSpec = String(specialization).toLowerCase();
+      list = list.filter((p) => !p.specializationId || p.specializationId === 'all' || String(p.specializationId).toLowerCase() === targetSpec);
+    }
+    if (search) {
+      const q = String(search).toLowerCase();
+      list = list.filter(
+        (p) =>
+          String(p.title || '').toLowerCase().includes(q) ||
+          String(p.subjectName || '').toLowerCase().includes(q) ||
+          String(p.subjectCode || '').toLowerCase().includes(q) ||
+          String(p.examYear || '').includes(q)
+      );
+    }
+
+    return res.json({ pyqs: list });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load PYQs.' });
+  }
+});
+
+app.get('/api/admin/pyqs', verifyAdminToken, async (_req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const docs = await PyqModel.find().sort({ examYear: -1, uploadedAt: -1 }).lean();
+  return res.json({ pyqs: (docs as any[]).map((p) => ({ ...p, id: String(p.id || p._id) })) });
+});
+
+app.post('/api/admin/pyqs/upload', verifyAdminToken, handlePdfUploadMiddleware(pyqUpload), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'A question paper PDF file is required.' });
+    if (!(await requireDatabase(res))) {
+      if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      return;
+    }
+    if (!hasPdfMagicHeader(req.file.path)) {
+      fs.unlinkSync(req.file.path);
+      return res.status(400).json({ error: 'Invalid PDF file content. Only authentic PDF files are accepted.' });
+    }
+
+    const { title, degreeId, degree, specializationId, semester, subjectId, examYear, examType } = req.body;
+    const rawDegree = degreeId || degree;
+    const yearNum = Number(examYear);
+    const semNum = Number(semester);
+    if (!title || !rawDegree || !semester || !subjectId || !examYear || !examType) {
+      fs.unlinkSync(req.file.path);
+      return res.status(400).json({ error: 'Title, degree, semester, subject, examination year, and examination type are required.' });
+    }
+    if (!Number.isInteger(yearNum) || yearNum < 1990 || yearNum > 2100) {
+      fs.unlinkSync(req.file.path);
+      return res.status(400).json({ error: 'Examination year must be a valid 4-digit year between 1990 and 2100.' });
+    }
+    if (!VALID_PYQ_EXAM_TYPES.includes(examType as PyqExamType)) {
+      fs.unlinkSync(req.file.path);
+      return res.status(400).json({ error: `Invalid examination type. Allowed values: ${VALID_PYQ_EXAM_TYPES.join(', ')}` });
+    }
+
+    const subject = await SubjectModel.findOne({ $or: [{ id: subjectId }, { subjectId }] }).lean() as any;
+    const newId = `pyq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const created = await PyqModel.create({
+      id: newId,
+      title: String(title).trim(),
+      degreeId: normalizeDegreeId(String(rawDegree)),
+      specializationId: specializationId ? String(specializationId).trim() : (subject?.specializationId || 'all'),
+      semester: Math.min(Math.max(1, semNum || subject?.semester || 1), 10),
+      subjectId: String(subjectId).trim(),
+      subjectName: subject?.name || String(subjectId),
+      subjectCode: subject?.code || '',
+      examYear: yearNum,
+      examType: examType as PyqExamType,
+      fileUrl: `/uploads/pyqs/${req.file.filename}`,
+      fileName: req.file.originalname || `${newId}.pdf`,
+      fileSize: formatFileSize(req.file.size),
+      uploadedBy: (req as any).user.email,
+      uploadedAt: new Date().toISOString()
+    });
+    return res.status(201).json({ pyq: created.toJSON() });
+  } catch (err: any) {
+    if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+    const status = err?.name === 'ValidationError' ? 400 : 500;
+    return res.status(status).json({ error: err.message || 'Failed to upload PYQ PDF.' });
+  }
+});
+
+app.put('/api/admin/pyqs/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, degreeId, degree, specializationId, semester, subjectId, examYear, examType } = req.body;
+    const updates: Record<string, any> = {};
+    if (title !== undefined) updates.title = String(title).trim();
+    if (degreeId !== undefined || degree !== undefined) updates.degreeId = normalizeDegreeId(String(degreeId || degree));
+    if (specializationId !== undefined) updates.specializationId = String(specializationId).trim() || 'all';
+    if (semester !== undefined) updates.semester = Math.min(Math.max(1, Number(semester) || 1), 10);
+    if (examYear !== undefined) {
+      const yr = Number(examYear);
+      if (!Number.isInteger(yr) || yr < 1990 || yr > 2100) {
+        return res.status(400).json({ error: 'Examination year must be between 1990 and 2100.' });
+      }
+      updates.examYear = yr;
+    }
+    if (examType !== undefined) {
+      if (!VALID_PYQ_EXAM_TYPES.includes(examType as PyqExamType)) {
+        return res.status(400).json({ error: `Invalid examination type. Allowed values: ${VALID_PYQ_EXAM_TYPES.join(', ')}` });
+      }
+      updates.examType = examType;
+    }
+    if (subjectId !== undefined) {
+      updates.subjectId = String(subjectId).trim();
+      const subject = await SubjectModel.findOne({ $or: [{ id: subjectId }, { subjectId }] }).lean() as any;
+      if (subject) {
+        updates.subjectName = subject.name;
+        updates.subjectCode = subject.code || '';
+      }
+    }
+
+    const updated = await PyqModel.findOneAndUpdate(
+      { $or: [{ id: req.params.id }, ...(mongoose.isValidObjectId(req.params.id) ? [{ _id: req.params.id }] : [])] },
+      { $set: updates },
+      { new: true, runValidators: true }
+    );
+    if (!updated) return res.status(404).json({ error: 'PYQ record not found.' });
+    return res.json({ pyq: updated.toJSON() });
+  } catch (err: any) {
+    const status = err?.name === 'ValidationError' ? 400 : 500;
+    return res.status(status).json({ error: err.message || 'Failed to update PYQ record.' });
+  }
+});
+
+app.delete('/api/admin/pyqs/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const pyq = await PyqModel.findOneAndDelete({
+    $or: [{ id: req.params.id }, ...(mongoose.isValidObjectId(req.params.id) ? [{ _id: req.params.id }] : [])]
+  });
+  if (!pyq) return res.status(404).json({ error: 'PYQ record not found.' });
+  const filePath = safeResolveUploadPath(pyq.fileUrl);
+  if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  return res.json({ success: true });
+});
+
+app.get('/api/auth/me', authenticateToken, async (req, res) => {
+  await dbConnectionPromise;
   const userId = (req as any).user.id;
+  if (mongoose.connection.readyState === 1) {
+    const user = await PlatformUserModel.findOne({ id: userId }).lean();
+    if (!user) return res.status(404).json({ error: 'User not found.' });
+    return res.json({ user: sanitizePlatformUser(user) });
+  }
   const user = db.users.find((u) => u.id === userId);
   if (!user) return res.status(404).json({ error: 'User not found.' });
 
-  const { password: _, ...userWithoutPass } = user;
-  return res.json({ user: userWithoutPass });
+  return res.json({ user: sanitizePlatformUser(user) });
 });
 
 // Update user preferences / degree track / semester
-app.put('/api/auth/profile', authenticateToken, (req, res) => {
+app.put('/api/auth/profile', authenticateToken, async (req, res) => {
+  await dbConnectionPromise;
   const userId = (req as any).user.id;
+  const { semester, bcaSemester, degreeId, specializationId, targetCareer, college, name } = req.body;
+
+  if (mongoose.connection.readyState === 1) {
+    const existing = await PlatformUserModel.findOne({ id: userId });
+    if (!existing) return res.status(404).json({ error: 'User not found.' });
+
+    if (typeof name === 'string' && name.trim()) existing.name = name.trim();
+    if (typeof college === 'string' && college.trim()) existing.college = college.trim();
+    if (typeof targetCareer === 'string' && targetCareer.trim()) existing.targetCareer = targetCareer.trim();
+
+    const nextDegreeInput = degreeId ?? existing.degreeId;
+    const nextSpecInput = specializationId ?? existing.specializationId;
+    const nextSemInput = semester ?? bcaSemester ?? existing.semester;
+    const resolved = resolveUserAcademicContext(nextDegreeInput, nextSpecInput, nextSemInput);
+
+    existing.degreeId = resolved.degreeId;
+    existing.specializationId = resolved.specializationId;
+    existing.semester = resolved.semester;
+    existing.bcaSemester = resolved.semester;
+
+    await existing.save();
+    return res.json({ user: sanitizePlatformUser(existing) });
+  }
+
   const user = db.users.find((u) => u.id === userId);
   if (!user) return res.status(404).json({ error: 'User not found.' });
 
-  const { semester, bcaSemester, degreeId, specializationId, targetCareer, college, name } = req.body;
-  if (name) user.name = name;
-  if (college) user.college = college;
-  if (targetCareer) user.targetCareer = targetCareer;
-  if (degreeId) user.degreeId = normalizeDegreeId(degreeId);
-  if (specializationId) user.specializationId = specializationId;
+  if (typeof name === 'string' && name.trim()) user.name = name.trim();
+  if (typeof college === 'string' && college.trim()) user.college = college.trim();
+  if (typeof targetCareer === 'string' && targetCareer.trim()) user.targetCareer = targetCareer.trim();
 
-  if (semester !== undefined || bcaSemester !== undefined) {
-    const sem = Number(semester || bcaSemester);
-    if (sem >= 1 && sem <= 10) {
-      user.semester = sem;
-      user.bcaSemester = sem;
+  const resolved = resolveUserAcademicContext(
+    degreeId ?? user.degreeId,
+    specializationId ?? user.specializationId,
+    semester ?? bcaSemester ?? user.semester
+  );
+  user.degreeId = resolved.degreeId;
+  user.specializationId = resolved.specializationId;
+  user.semester = resolved.semester;
+  user.bcaSemester = resolved.semester;
+
+  return res.json({ user: sanitizePlatformUser(user) });
+});
+
+// ==========================================
+// 3. NOTES & STUDY MATERIAL REST ROUTES (MongoDB Persisted)
+// ==========================================
+app.get('/api/notes', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { degree, specialization, subjectId, semester, module: moduleFilter, fileType, search } = req.query;
+    const dId = degree ? normalizeDegreeId(String(degree)) : null;
+    const semNum = semester ? Number(semester) : null;
+    let result = await getMergedNotesFromDb(dId, semNum);
+
+    if (specialization && String(specialization).toLowerCase() !== 'all') {
+      const targetSpec = String(specialization).toLowerCase();
+      result = result.filter((n) => !n.specializationId || n.specializationId === 'all' || n.specializationId.toLowerCase() === targetSpec);
     }
+    if (subjectId) {
+      result = result.filter((n) => n.subjectId === String(subjectId));
+    }
+    if (moduleFilter && String(moduleFilter).toLowerCase() !== 'all') {
+      const modQuery = String(moduleFilter).toLowerCase();
+      result = result.filter((n) => String(n.module || n.topic || '').toLowerCase().includes(modQuery));
+    }
+    if (fileType && String(fileType).toLowerCase() !== 'all') {
+      const ft = String(fileType).toLowerCase();
+      result = result.filter((n) => String(n.fileType || '').toLowerCase() === ft);
+    }
+    if (search) {
+      const query = String(search).toLowerCase();
+      result = result.filter(
+        (n) =>
+          n.title.toLowerCase().includes(query) ||
+          n.topic.toLowerCase().includes(query) ||
+          String(n.module || '').toLowerCase().includes(query) ||
+          n.subjectName.toLowerCase().includes(query) ||
+          n.content.toLowerCase().includes(query)
+      );
+    }
+    return res.json({ notes: result });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load notes.' });
   }
-
-  const { password: _, ...userWithoutPass } = user;
-  return res.json({ user: userWithoutPass });
 });
 
-// ==========================================
-// 3. NOTES & STUDY MATERIAL REST ROUTES
-// ==========================================
-app.get('/api/notes', (req, res) => {
-  const { degree, subjectId, semester, search } = req.query;
-  let result = [...db.notes];
-
-  if (degree) {
-    const dId = normalizeDegreeId(String(degree));
-    result = result.filter((n) => !n.degreeId || n.degreeId === dId);
-  }
-  if (subjectId) {
-    result = result.filter((n) => n.subjectId === String(subjectId));
-  }
-  if (semester) {
-    result = result.filter((n) => n.semester === Number(semester));
-  }
-  if (search) {
-    const query = String(search).toLowerCase();
-    result = result.filter((n) => n.title.toLowerCase().includes(query) || n.topic.toLowerCase().includes(query) || n.content.toLowerCase().includes(query));
-  }
-
-  return res.json({ notes: result });
-});
-
-app.post('/api/notes', (req, res) => {
+app.post('/api/notes', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   try {
     const { title, subjectId, degreeId, specializationId, semester, topic, content, fileType, authorName } = req.body;
     if (!title || !subjectId || !content) {
       return res.status(400).json({ error: 'Title, Subject ID, and Content are required.' });
     }
 
-    const subject = db.subjects.find((s) => s.id === subjectId);
-    const resolvedDegree = degreeId ? normalizeDegreeId(degreeId) : subject ? subject.degreeId : 'btech';
+    const subject = await SubjectModel.findOne({ $or: [{ id: subjectId }, { subjectId }] }).lean() as any;
+    const resolvedDegree = degreeId ? normalizeDegreeId(degreeId) : subject ? normalizeDegreeId(subject.degreeId) : 'btech';
     const parsedSem = semester ? Number(semester) : subject ? subject.semester : 1;
     const validatedSem = Math.min(Math.max(1, parsedSem), 10);
 
-    const newNote: Note = {
-      id: `note-${Date.now()}`,
-      title,
+    const newId = `note-${Date.now()}`;
+    const created = await NoteModel.create({
+      id: newId,
+      noteId: newId,
+      title: String(title).trim(),
       subjectId,
       subjectName: subject ? subject.name : 'University Studies',
       degreeId: resolvedDegree,
@@ -877,59 +1759,78 @@ app.post('/api/notes', (req, res) => {
       topic: topic || 'Core Concepts',
       content,
       fileType: fileType || 'markdown',
-      summary: content.slice(0, 180) + '...',
+      summary: String(content).slice(0, 180) + '...',
       likes: 0,
-      authorName: authorName || 'Faculty Admin',
+      authorName: authorName || (req as any).user?.email || 'Faculty Admin',
       isVerified: true,
       createdAt: new Date().toISOString().split('T')[0]
-    };
+    });
 
-    db.notes.unshift(newNote);
-    return res.status(201).json({ note: newNote });
+    return res.status(201).json({ note: created.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to save note.' });
   }
 });
 
-app.delete('/api/notes/:id', (req, res) => {
-  const index = db.notes.findIndex((n) => n.id === req.params.id);
-  if (index === -1) return res.status(404).json({ error: 'Note not found.' });
-  db.notes.splice(index, 1);
+app.delete('/api/notes/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const result = await NoteModel.deleteOne({ $or: [{ id: req.params.id }, { noteId: req.params.id }] });
+  if (!result.deletedCount) return res.status(404).json({ error: 'Note not found.' });
   return res.json({ success: true, message: 'Note deleted successfully.' });
 });
 
-app.post('/api/notes/:id/like', (req, res) => {
-  const note = db.notes.find((n) => n.id === req.params.id);
-  if (!note) return res.status(404).json({ error: 'Note not found.' });
-  note.likes += 1;
-  return res.json({ likes: note.likes });
+app.post('/api/notes/:id/like', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const updated = await NoteModel.findOneAndUpdate(
+    { $or: [{ id: req.params.id }, { noteId: req.params.id }] },
+    { $inc: { likes: 1 } },
+    { new: true }
+  );
+  if (!updated) return res.status(404).json({ error: 'Note not found.' });
+  return res.json({ likes: updated.likes });
 });
 
 // ==========================================
-// 4. QUIZZES REST ROUTES
+// 4. QUIZZES & RESULTS REST ROUTES (MongoDB Persisted)
 // ==========================================
-app.get('/api/quizzes', (req, res) => {
+app.get('/api/quizzes', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   const { degree, semester, subjectId } = req.query;
-  let list = [...db.quizzes];
+  const query: Record<string, any> = {};
   if (degree) {
     const dId = normalizeDegreeId(String(degree));
-    list = list.filter((q) => !q.degreeId || q.degreeId === dId);
+    query.$or = [{ degreeId: dId }, { degreeId: { $exists: false } }, { degreeId: null }];
   }
-  if (semester) list = list.filter((q) => q.semester === Number(semester));
-  if (subjectId) list = list.filter((q) => q.subjectId === String(subjectId));
-  return res.json({ quizzes: list });
+  if (semester) query.semester = Number(semester);
+  if (subjectId) query.subjectId = String(subjectId);
+
+  const list = await QuizModel.find(query).sort({ createdAt: -1 }).lean();
+  return res.json({ quizzes: list.map((q: any) => ({ ...q, id: q.id || q._id.toString() })) });
 });
 
-app.get('/api/quizzes/:id', (req, res) => {
-  const quiz = db.quizzes.find((q) => q.id === req.params.id);
+app.get('/api/quizzes/results', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const results = await QuizResultModel.find({ userId }).sort({ completedAt: -1 }).limit(50).lean();
+  return res.json({ results: results.map((r: any) => ({ ...r, id: r.id || r._id.toString() })) });
+});
+
+app.get('/api/quizzes/:id', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const quiz = await QuizModel.findOne({ id: req.params.id }).lean();
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
-  return res.json({ quiz });
+  return res.json({ quiz: { ...quiz, id: (quiz as any).id } });
 });
 
-app.post('/api/quizzes/submit', (req, res) => {
+app.post('/api/quizzes/submit', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   try {
-    const { quizId, userId, answers, timeTakenSeconds } = req.body;
-    const quiz = db.quizzes.find((q) => q.id === quizId);
+    const userId = (req as any).user.id;
+    const { quizId, answers, timeTakenSeconds } = req.body;
+    if (!quizId || !answers || typeof answers !== 'object') {
+      return res.status(400).json({ error: 'quizId and answers are required.' });
+    }
+    const quiz = await QuizModel.findOne({ id: quizId }).lean() as Quiz | null;
     if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
 
     let correctCount = 0;
@@ -939,77 +1840,90 @@ app.post('/api/quizzes/submit', (req, res) => {
       if (isCorrect) correctCount++;
       return {
         questionId: q.id,
-        selectedOption: userSelected ?? -1,
+        selectedOption: typeof userSelected === 'number' ? userSelected : -1,
         isCorrect
       };
     });
 
-    const totalQuestions = quiz.questions.length;
+    const totalQuestions = Math.max(1, quiz.questions.length);
     const score = Math.round((correctCount / totalQuestions) * 100);
 
-    const result: QuizResult = {
-      id: `res-${Date.now()}`,
+    const created = await QuizResultModel.create({
+      id: `res-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       quizId,
       quizTitle: quiz.title,
-      userId: userId || 'u-guest',
+      userId,
       score,
-      totalQuestions,
+      totalQuestions: quiz.questions.length,
       percentage: score,
-      timeTakenSeconds: timeTakenSeconds || 0,
+      timeTakenSeconds: Number(timeTakenSeconds) || 0,
       answers: answerDetails,
       completedAt: new Date().toISOString()
-    };
+    });
 
-    db.quizResults.unshift(result);
-    return res.json({ result });
+    return res.status(201).json({ result: created.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Quiz submission failed.' });
   }
 });
 
 // ==========================================
-// 5. TODOS REST ROUTES
+// 5. TODOS REST ROUTES (MongoDB Persisted + User Isolated)
 // ==========================================
-app.get('/api/todos', (req, res) => {
-  const userId = (req.query.userId as string) || 'u-student-1';
-  const userTodos = db.todos.filter((t) => t.userId === userId);
-  return res.json({ todos: userTodos });
+app.get('/api/todos', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const todos = await TodoModel.find({ userId }).sort({ createdAt: -1 }).lean();
+  return res.json({ todos: todos.map((t: any) => ({ ...t, id: t.id || t._id.toString() })) });
 });
 
-app.post('/api/todos', (req, res) => {
-  const { userId, title, subject, dueDate, priority } = req.body;
-  if (!title) return res.status(400).json({ error: 'Task title is required.' });
+app.post('/api/todos', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const userId = (req as any).user.id;
+    const { title, subject, dueDate, priority } = req.body;
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ error: 'Task title is required.' });
+    }
 
-  const newTodo: TodoItem = {
-    id: `td-${Date.now()}`,
-    userId: userId || 'u-student-1',
-    title,
-    subject: subject || 'General Study',
-    dueDate: dueDate || new Date(Date.now() + 86400000 * 3).toISOString().split('T')[0],
-    priority: priority || 'medium',
-    completed: false
-  };
+    const validPriority = priority === 'low' || priority === 'high' ? priority : 'medium';
+    const created = await TodoModel.create({
+      id: `td-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId,
+      title: String(title).trim(),
+      subject: subject ? String(subject).trim() : 'General Study',
+      dueDate: dueDate || new Date(Date.now() + 86400000 * 3).toISOString().split('T')[0],
+      priority: validPriority,
+      completed: false
+    });
 
-  db.todos.unshift(newTodo);
-  return res.status(201).json({ todo: newTodo });
+    return res.status(201).json({ todo: created.toJSON() });
+  } catch (err: any) {
+    const status = err?.name === 'ValidationError' ? 400 : 500;
+    return res.status(status).json({ error: err.message || 'Failed to create todo.' });
+  }
 });
 
-app.patch('/api/todos/:id/toggle', (req, res) => {
-  const todo = db.todos.find((t) => t.id === req.params.id);
+app.patch('/api/todos/:id/toggle', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const todo = await TodoModel.findOne({ id: req.params.id, userId });
   if (!todo) return res.status(404).json({ error: 'Todo not found.' });
   todo.completed = !todo.completed;
-  return res.json({ todo });
+  await todo.save();
+  return res.json({ todo: todo.toJSON() });
 });
 
-app.delete('/api/todos/:id', (req, res) => {
-  const index = db.todos.findIndex((t) => t.id === req.params.id);
-  if (index === -1) return res.status(404).json({ error: 'Todo not found.' });
-  db.todos.splice(index, 1);
+app.delete('/api/todos/:id', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const deleted = await TodoModel.findOneAndDelete({ id: req.params.id, userId });
+  if (!deleted) return res.status(404).json({ error: 'Todo not found.' });
   return res.json({ success: true });
 });
 
 // ==========================================
-// 6. CAREER ROADMAPS & RESOURCES
+// 6. CAREER ROADMAPS, PROGRESS, STUDY PLANS & RESOURCES
 // ==========================================
 app.get('/api/roadmaps', (req, res) => {
   const degreeId = req.query.degree ? normalizeDegreeId(req.query.degree as string) : null;
@@ -1020,72 +1934,190 @@ app.get('/api/roadmaps', (req, res) => {
   return res.json({ roadmaps: list });
 });
 
-app.get('/api/resources', (req, res) => {
-  const { degree, semester, subjectId, category, search } = req.query;
-  if (mongoose.connection.readyState === 1) {
-    return mongoose.connection.db!.collection('resources').find().sort({ seededAt: -1 }).toArray().then((resources) => res.json({ resources: resources.map((resource: any) => ({ ...resource, id: resource.id || resource.resourceId })) })).catch(() => res.json({ resources: [] }));
+app.get('/api/roadmaps/progress', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const docs = await RoadmapProgressModel.find({ userId }).lean();
+  const progress: Record<string, string[]> = {};
+  for (const doc of docs as any[]) {
+    progress[doc.roadmapId] = Array.isArray(doc.completedMilestoneIds) ? doc.completedMilestoneIds : [];
   }
-  let list = [...db.resources];
-
-  if (degree) {
-    const dId = normalizeDegreeId(String(degree));
-    list = list.filter((r) => !r.degreeId || r.degreeId === dId);
-  }
-  if (semester) {
-    list = list.filter((r) => r.semester === Number(semester));
-  }
-  if (subjectId) {
-    list = list.filter((r) => r.subjectId === String(subjectId));
-  }
-  if (category) {
-    list = list.filter((r) => r.category.toLowerCase() === String(category).toLowerCase());
-  }
-  if (search) {
-    const q = String(search).toLowerCase();
-    list = list.filter((r) => r.title.toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || r.subjectName.toLowerCase().includes(q));
-  }
-
-  return res.json({ resources: list });
+  return res.json({ progress });
 });
 
-app.post('/api/resources', (req, res) => {
+app.put('/api/roadmaps/progress', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   try {
-    const { title, category, subjectId, degreeId, specializationId, semester, link, description, fileSize, uploadedBy } = req.body;
-    if (!title || !subjectId || !category) {
-      return res.status(400).json({ error: 'Title, category, and subjectId are required.' });
+    const userId = (req as any).user.id;
+    const { roadmapId, completedMilestoneIds } = req.body;
+    if (!roadmapId || !Array.isArray(completedMilestoneIds)) {
+      return res.status(400).json({ error: 'roadmapId and completedMilestoneIds array are required.' });
+    }
+    const cleanIds = completedMilestoneIds.filter((id) => typeof id === 'string');
+    const updated = await RoadmapProgressModel.findOneAndUpdate(
+      { userId, roadmapId: String(roadmapId) },
+      { $set: { completedMilestoneIds: cleanIds } },
+      { upsert: true, new: true }
+    );
+    return res.json({ progress: updated.toJSON() });
+  } catch (err: any) {
+    const status = err?.name === 'ValidationError' ? 400 : 500;
+    return res.status(status).json({ error: err.message || 'Failed to update roadmap progress.' });
+  }
+});
+
+app.get('/api/study-plans', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const plans = await StudyPlanModel.find({ userId }).sort({ createdAt: -1 }).limit(20).lean();
+  return res.json({ plans: plans.map((p: any) => ({ ...p, id: p.id || p._id.toString() })) });
+});
+
+app.post('/api/study-plans', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const userId = (req as any).user.id;
+    const { goal, semester, dailyHours, weeks, degreeId, specializationId } = req.body;
+    if (!goal || !Array.isArray(weeks) || weeks.length === 0) {
+      return res.status(400).json({ error: 'goal and non-empty weeks array are required.' });
+    }
+    const normalizedWeeks = weeks.map((w: any, idx: number) => ({
+      weekNumber: Number(w?.weekNumber) || idx + 1,
+      focusArea: String(w?.focusArea || w?.focusTopic || '').trim(),
+      dailyGoal: String(w?.dailyGoal || (Array.isArray(w?.tasks) ? w.tasks.join(', ') : '')).trim(),
+      topicsToCover: Array.isArray(w?.topicsToCover) ? w.topicsToCover.map(String) : (Array.isArray(w?.tasks) ? w.tasks.map(String) : []),
+      completed: Boolean(w?.completed)
+    }));
+    if (normalizedWeeks.some((w) => !w.focusArea || !w.dailyGoal)) {
+      return res.status(400).json({ error: 'Each week entry must include focusArea and dailyGoal.' });
     }
 
-    const subject = db.subjects.find((s) => s.id === subjectId);
-    const resolvedDegree = degreeId ? normalizeDegreeId(degreeId) : subject ? subject.degreeId : 'btech';
+    const created = await StudyPlanModel.create({
+      id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId,
+      degreeId: degreeId ? normalizeDegreeId(degreeId) : undefined,
+      specializationId,
+      goal: String(goal),
+      semester: Number(semester) || 1,
+      dailyHours: Number(dailyHours) || 3,
+      weeks: normalizedWeeks,
+      createdAt: new Date().toISOString()
+    });
+    return res.status(201).json({ studyPlan: created.toJSON() });
+  } catch (err: any) {
+    const status = err?.name === 'ValidationError' ? 400 : 500;
+    return res.status(status).json({ error: err.message || 'Failed to save study plan.' });
+  }
+});
+
+app.delete('/api/study-plans/:id', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const deleted = await StudyPlanModel.findOneAndDelete({ id: req.params.id, userId });
+  if (!deleted) return res.status(404).json({ error: 'Study plan not found.' });
+  return res.json({ success: true });
+});
+
+app.get('/api/resources', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { degree, specialization, semester, subjectId, category, type, language, search } = req.query;
+    const docs = await ResourceModel.find().sort({ seededAt: -1, createdAt: -1 }).lean();
+    let list = (docs as any[]).map((resource) => ({
+      ...resource,
+      id: String(resource.id || resource.resourceId || resource._id)
+    }));
+
+    if (degree) {
+      const dId = normalizeDegreeId(String(degree));
+      list = list.filter((r) => !r.degreeId || r.degreeId === dId);
+    }
+    if (specialization && String(specialization).toLowerCase() !== 'all') {
+      const targetSpec = String(specialization).toLowerCase();
+      list = list.filter((r) => !r.specializationId || r.specializationId === 'all' || String(r.specializationId).toLowerCase() === targetSpec);
+    }
+    if (semester) {
+      list = list.filter((r) => Number(r.semester) === Number(semester));
+    }
+    if (subjectId) {
+      list = list.filter((r) => r.subjectId === String(subjectId));
+    }
+    if (category && String(category).toLowerCase() !== 'all') {
+      list = list.filter((r) => String(r.category || '').toLowerCase() === String(category).toLowerCase());
+    }
+    if (type && String(type).toLowerCase() !== 'all') {
+      list = list.filter((r) => String(r.type || '').toLowerCase() === String(type).toLowerCase());
+    }
+    if (language && String(language).toLowerCase() !== 'all') {
+      list = list.filter((r) => String(r.language || '').toLowerCase() === String(language).toLowerCase());
+    }
+    if (search) {
+      const q = String(search).toLowerCase();
+      list = list.filter(
+        (r) =>
+          String(r.title || '').toLowerCase().includes(q) ||
+          String(r.description || '').toLowerCase().includes(q) ||
+          String(r.channelName || '').toLowerCase().includes(q) ||
+          String(r.subjectName || '').toLowerCase().includes(q)
+      );
+    }
+
+    return res.json({ resources: list });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load resources.' });
+  }
+});
+
+app.post('/api/resources', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, category, type, language, channelName, subjectId, degreeId, specializationId, semester, link, playlistUrl, description, fileSize, uploadedBy } = req.body;
+    const resolvedLink = String(link || playlistUrl || '').trim();
+    if (!title || !subjectId || !category || !resolvedLink) {
+      return res.status(400).json({ error: 'Title, category, subjectId, and URL link are required.' });
+    }
+    if (!isValidHttpUrl(resolvedLink)) {
+      return res.status(400).json({ error: 'Please provide a valid http:// or https:// resource URL.' });
+    }
+
+    const subject = await SubjectModel.findOne({ $or: [{ id: subjectId }, { subjectId }] }).lean() as any;
+    const resolvedDegree = degreeId ? normalizeDegreeId(degreeId) : subject ? normalizeDegreeId(subject.degreeId) : 'btech';
     const parsedSem = semester ? Number(semester) : subject ? subject.semester : 1;
     const validatedSem = Math.min(Math.max(1, parsedSem), 10);
 
-    const newResource: Resource = {
-      id: `res-${Date.now()}`,
-      title,
+    const newId = `res-${Date.now()}`;
+    const created = await ResourceModel.create({
+      id: newId,
+      resourceId: newId,
+      title: String(title).trim(),
       category: category || 'PDF Note',
+      type: type || undefined,
+      language: language || 'English',
+      channelName: channelName ? String(channelName).trim() : undefined,
       subjectId,
       subjectName: subject ? subject.name : 'University Academic Resource',
       degreeId: resolvedDegree,
       specializationId: specializationId || subject?.specializationId || 'all',
       semester: validatedSem,
-      link: link || '#',
+      link: resolvedLink,
+      playlistUrl: resolvedLink,
+      embedUrl: deriveYouTubeEmbedUrl(resolvedLink),
       description: description || `Study resource for ${resolvedDegree.toUpperCase()} Semester ${validatedSem}`,
-      fileSize: fileSize || '3.5 MB',
-      uploadedBy: uploadedBy || 'Faculty Admin'
-    };
+      fileSize: fileSize || undefined,
+      uploadedBy: uploadedBy || (req as any).user?.email || 'Faculty Admin',
+      verified: false
+    });
 
-    db.resources.unshift(newResource);
-    return res.status(201).json({ resource: newResource });
+    return res.status(201).json({ resource: created.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to create resource.' });
   }
 });
 
-app.delete('/api/resources/:id', (req, res) => {
-  const index = db.resources.findIndex((r) => r.id === req.params.id);
-  if (index === -1) return res.status(404).json({ error: 'Resource not found.' });
-  db.resources.splice(index, 1);
+app.delete('/api/resources/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const result = await ResourceModel.deleteOne({ $or: [{ id: req.params.id }, { resourceId: req.params.id }] });
+  if (!result.deletedCount) return res.status(404).json({ error: 'Resource not found.' });
   return res.json({ success: true, message: 'Resource deleted successfully.' });
 });
 
@@ -1094,316 +2126,547 @@ app.delete('/api/resources/:id', (req, res) => {
 // ==========================================
 
 // AI Feature 1: Quiz Generator Endpoint
-app.post('/api/ai/generate-quiz', async (req, res) => {
+app.post('/api/ai/generate-quiz', aiRateLimiter, optionalAuthenticateToken, async (req, res) => {
   try {
-    const { subjectName, topic, degreeName = 'B.Tech / University', specialization, semester, difficulty = 'medium', questionCount = 5 } = req.body;
+    const { subjectId, subjectName, topic, degreeId, degreeName = 'University Degree', specialization, semester, difficulty = 'medium', questionCount = 5 } = req.body;
 
-    if (!subjectName || !topic) {
+    const cleanSubject = sanitizeAcademicText(subjectName, 140);
+    const cleanTopic = sanitizeAcademicText(topic, 180);
+    if (!cleanSubject || !cleanTopic) {
       return res.status(400).json({ error: 'subjectName and topic are required.' });
     }
 
-    const ai = getGeminiClient();
+    const safeDifficulty = difficulty === 'easy' || difficulty === 'hard' ? difficulty : 'medium';
+    const safeCount = Math.min(Math.max(3, Number(questionCount) || 5), 15);
+    const safeSem = Math.min(Math.max(1, Number(semester) || 1), 10);
+    const safeDegree = sanitizeAcademicText(degreeName, 100) || 'University Degree';
+    const safeSpec = sanitizeAcademicText(specialization, 100);
 
-    const prompt = `You are a distinguished university professor creating an exam quiz for ${degreeName} ${specialization ? `(${specialization})` : ''} students.
-Subject: ${subjectName} (Semester ${semester || 1})
-Topic: ${topic}
-Difficulty: ${difficulty}
-Generate ${questionCount} multiple choice questions (MCQs) that strictly test deep conceptual clarity, technical principles, code/case law/design logic, or problem solving.
+    const prompt = `You are a university professor creating an exam practice quiz for ${safeDegree}${safeSpec ? ` (${safeSpec})` : ''} students.
+${wrapUntrustedAcademicContent(`Subject: ${cleanSubject}\nSemester: ${safeSem}\nTopic: ${cleanTopic}\nDifficulty: ${safeDifficulty}`, 'Quiz Scope')}
+Generate exactly ${safeCount} multiple choice questions (MCQs) testing conceptual clarity, technical principles, or applied problem solving.
+For each question provide 4 distinct options, a valid 0-indexed integer correctAnswerIndex (0..3), a clear explanation, and difficulty.`;
 
-For each question, provide 4 distinct options, the 0-indexed correct answer, a detailed explanation of why the correct option is right, and difficulty level.`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
+    const parsed = await generateStructuredContent<any>({
+      systemInstruction: PROMPT_INJECTION_GUARD,
       contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            quizTitle: { type: Type.STRING },
-            questions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  question: { type: Type.STRING },
-                  options: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING }
-                  },
-                  correctAnswerIndex: { type: Type.INTEGER },
-                  explanation: { type: Type.STRING },
-                  difficulty: { type: Type.STRING }
+      dedupeKey: buildCacheKey('quiz-gen', {
+        userId: (req as any).user?.id || req.ip,
+        cleanSubject,
+        cleanTopic,
+        safeDifficulty,
+        safeCount,
+        safeSem
+      }),
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          quizTitle: { type: Type.STRING },
+          questions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                question: { type: Type.STRING },
+                options: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING }
                 },
-                required: ['question', 'options', 'correctAnswerIndex', 'explanation', 'difficulty']
-              }
+                correctAnswerIndex: { type: Type.INTEGER },
+                explanation: { type: Type.STRING },
+                difficulty: { type: Type.STRING }
+              },
+              required: ['question', 'options', 'correctAnswerIndex', 'explanation', 'difficulty']
             }
-          },
-          required: ['quizTitle', 'questions']
+          }
+        },
+        required: ['quizTitle', 'questions']
+      },
+      validator: (raw) => {
+        if (!raw || !Array.isArray(raw.questions) || raw.questions.length === 0) {
+          throw new AiServiceError(502, 'AI_INVALID_SCHEMA', 'AI did not generate valid quiz questions.');
         }
+        const validatedQuestions = raw.questions.map((q: any, idx: number) => {
+          const questionText = typeof q?.question === 'string' ? q.question.trim() : '';
+          const opts = Array.isArray(q?.options)
+            ? q.options.map((o: any) => String(o ?? '').trim()).filter(Boolean)
+            : [];
+          const ansIdx = Number(q?.correctAnswerIndex);
+          const explanation = typeof q?.explanation === 'string' ? q.explanation.trim() : '';
+          if (!questionText || opts.length < 4 || !Number.isInteger(ansIdx) || ansIdx < 0 || ansIdx >= opts.length || !explanation) {
+            throw new AiServiceError(502, 'AI_INVALID_SCHEMA', `Generated quiz question ${idx + 1} failed validation.`);
+          }
+          const qDiff = q.difficulty === 'easy' || q.difficulty === 'hard' || q.difficulty === 'medium' ? q.difficulty : safeDifficulty;
+          return {
+            id: `gen-q-${idx + 1}`,
+            question: questionText,
+            options: opts.slice(0, 4),
+            correctAnswerIndex: ansIdx,
+            explanation,
+            difficulty: qDiff
+          };
+        });
+        return {
+          quizTitle: typeof raw.quizTitle === 'string' && raw.quizTitle.trim() ? raw.quizTitle.trim() : `AI Quiz: ${cleanTopic}`,
+          questions: validatedQuestions
+        };
       }
     });
 
-    const jsonText = response.text?.trim() || '{}';
-    const parsed = JSON.parse(jsonText);
-
-    // Save generated quiz to in-memory DB for retaking
     const newQuiz: Quiz = {
-      id: `ai-quiz-${Date.now()}`,
-      title: parsed.quizTitle || `AI Quiz: ${topic}`,
-      subjectId: `sub-gen-${Date.now()}`,
-      subjectName,
-      semester: Number(semester) || 1,
-      topic,
-      questions: (parsed.questions || []).map((q: any, idx: number) => ({
-        id: `gen-q-${idx + 1}`,
-        question: q.question,
-        options: q.options,
-        correctAnswerIndex: q.correctAnswerIndex,
-        explanation: q.explanation,
-        difficulty: q.difficulty || difficulty
-      })),
-      timeLimitMinutes: Math.max(5, Math.ceil(questionCount * 1.5)),
-      createdBy: 'Gemini AI Professor',
+      id: `ai-quiz-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: parsed.quizTitle,
+      subjectId: sanitizeAcademicText(subjectId, 80) || `sub-gen-${Date.now()}`,
+      subjectName: cleanSubject,
+      degreeId: degreeId ? normalizeDegreeId(String(degreeId)) : undefined,
+      specializationId: safeSpec || undefined,
+      semester: safeSem,
+      topic: cleanTopic,
+      questions: parsed.questions,
+      timeLimitMinutes: Math.max(5, Math.ceil(parsed.questions.length * 1.5)),
+      createdBy: 'Gemini AI Practice Engine',
       createdAt: new Date().toISOString()
     };
 
-    db.quizzes.unshift(newQuiz);
+    await dbConnectionPromise;
+    if (mongoose.connection.readyState === 1) {
+      await QuizModel.create(newQuiz);
+    }
 
     return res.json({ quiz: newQuiz });
   } catch (err: any) {
-    console.error('AI Quiz Gen Error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to generate AI quiz.' });
+    console.error('AI Quiz Gen Error:', err?.message || err);
+    return handleAiErrorResponse(res, err, 'Failed to generate AI quiz.');
   }
 });
 
-// AI Feature 2: Notes Summarizer & Flashcards Generator
-app.post('/api/ai/summarize-notes', async (req, res) => {
+// AI Feature 2: Notes Summarizer & Flashcards Generator (Supports Text + Actual PDFs)
+app.post('/api/ai/summarize-notes', aiRateLimiter, optionalSummarizePdfMiddleware, async (req, res) => {
   try {
-    const { noteText, subjectName, topic, degreeName } = req.body;
+    const { noteText, noteUrl, subjectName, topic, degreeName } = req.body || {};
+    const cleanSubject = sanitizeAcademicText(subjectName, 140) || 'Academic Course';
+    const cleanTopic = sanitizeAcademicText(topic, 160) || 'General Topic';
+    const cleanDegree = sanitizeAcademicText(degreeName, 100) || 'University';
 
-    if (!noteText || noteText.trim().length < 10) {
-      return res.status(400).json({ error: 'Please provide detailed note text to summarize.' });
+    let pdfBuffer: Buffer | null = null;
+    if (req.file?.buffer) {
+      if (req.file.buffer.subarray(0, 5).toString('utf8') !== '%PDF-') {
+        return res.status(400).json({ error: 'Invalid PDF file content. File must begin with a valid %PDF- header.' });
+      }
+      pdfBuffer = req.file.buffer;
+    } else if (typeof noteUrl === 'string' && noteUrl.trim()) {
+      const resolvedPath = safeResolveUploadPath(noteUrl.trim());
+      if (!resolvedPath || !fs.existsSync(resolvedPath)) {
+        return res.status(404).json({ error: 'Referenced PDF note file was not found on server.' });
+      }
+      const stats = fs.statSync(resolvedPath);
+      if (stats.size > MAX_SUMMARIZE_PDF_BYTES) {
+        return res.status(400).json({ error: 'Referenced PDF exceeds the 20 MB AI analysis limit.' });
+      }
+      if (!hasPdfMagicHeader(resolvedPath)) {
+        return res.status(400).json({ error: 'Referenced file is not a valid PDF document.' });
+      }
+      pdfBuffer = fs.readFileSync(resolvedPath);
     }
 
-    const ai = getGeminiClient();
+    const cleanNoteText = sanitizeAcademicText(noteText, 35000);
+    if (!pdfBuffer && cleanNoteText.length < 10) {
+      return res.status(400).json({ error: 'Please provide note text (min 10 chars) or upload/select a valid PDF document.' });
+    }
 
-    const prompt = `Analyze and summarize the following study note for a ${degreeName || 'University'} student.
-Subject Context: ${subjectName || 'Academic Course'}
-Topic: ${topic || 'General Topic'}
+    const instructionPrompt = `Analyze and summarize the supplied ${pdfBuffer ? 'PDF document' : 'study notes'} for a ${cleanDegree} student.
+Subject Context: ${cleanSubject}
+Topic: ${cleanTopic}
 
-Note Content:
-"""
-${noteText}
-"""
+Strictly preserve technical terminology, equations/formulas, algorithms, or legal sections present in the source material.
+Do NOT invent facts or citations absent from the provided content.
 
-Provide:
-1. Executive Summary (2-3 crisp sentences).
-2. Key Bullet Takeaways (5-7 crucial exam points).
-3. Exam Tip / Common Pitfall.
-4. 4 Interactive Revision Flashcards (front question, back concise answer).`;
+Return JSON containing:
+1. executiveSummary (concise 2-4 sentence overview)
+2. keyConcepts (3-6 important terms/concepts with clear definitions)
+3. formulasOrRules (list of important formulas, syntax rules, theorems, or legal sections if present in the material; empty array if none)
+4. keyTakeaways (5-7 revision bullet points)
+5. examTip (practical revision/exam pitfall guidance)
+6. flashcards (4 active-recall flashcards with front question and back concise answer)`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            executiveSummary: { type: Type.STRING },
-            keyTakeaways: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING }
-            },
-            examTip: { type: Type.STRING },
-            flashcards: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  front: { type: Type.STRING },
-                  back: { type: Type.STRING }
-                },
-                required: ['front', 'back']
+    const contents = pdfBuffer
+      ? [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  mimeType: 'application/pdf',
+                  data: pdfBuffer.toString('base64')
+                }
+              },
+              {
+                text: `${instructionPrompt}${cleanNoteText ? `\n\n${wrapUntrustedAcademicContent(cleanNoteText, 'Additional Student Context')}` : ''}`
               }
+            ]
+          }
+        ]
+      : `${instructionPrompt}\n\n${wrapUntrustedAcademicContent(cleanNoteText, 'Note Content')}`;
+
+    const cacheKey = buildCacheKey('summarize-notes', {
+      cleanSubject,
+      cleanTopic,
+      cleanDegree,
+      noteHash: pdfBuffer
+        ? crypto.createHash('sha256').update(pdfBuffer).digest('hex')
+        : cleanNoteText
+    });
+
+    const summaryData = await generateStructuredContent<any>({
+      systemInstruction: PROMPT_INJECTION_GUARD,
+      contents,
+      cacheKey,
+      cacheTtlMs: 10 * 60 * 1000,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          executiveSummary: { type: Type.STRING },
+          keyConcepts: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                term: { type: Type.STRING },
+                definition: { type: Type.STRING }
+              },
+              required: ['term', 'definition']
             }
           },
-          required: ['executiveSummary', 'keyTakeaways', 'examTip', 'flashcards']
+          formulasOrRules: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING }
+          },
+          keyTakeaways: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING }
+          },
+          examTip: { type: Type.STRING },
+          flashcards: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                front: { type: Type.STRING },
+                back: { type: Type.STRING }
+              },
+              required: ['front', 'back']
+            }
+          }
+        },
+        required: ['executiveSummary', 'keyConcepts', 'formulasOrRules', 'keyTakeaways', 'examTip', 'flashcards']
+      },
+      validator: (raw) => {
+        if (!raw?.executiveSummary || !Array.isArray(raw?.keyTakeaways) || !Array.isArray(raw?.flashcards)) {
+          throw new AiServiceError(502, 'AI_INVALID_SCHEMA', 'AI returned an incomplete summary structure.');
         }
+        return {
+          executiveSummary: String(raw.executiveSummary).trim(),
+          keyConcepts: Array.isArray(raw.keyConcepts) ? raw.keyConcepts : [],
+          formulasOrRules: Array.isArray(raw.formulasOrRules) ? raw.formulasOrRules : [],
+          keyTakeaways: raw.keyTakeaways.map((p: any) => String(p)),
+          examTip: String(raw.examTip || ''),
+          flashcards: raw.flashcards.filter((c: any) => c?.front && c?.back)
+        };
       }
     });
 
-    const parsed = JSON.parse(response.text?.trim() || '{}');
-    return res.json({ summaryData: parsed });
+    return res.json({ summaryData, processedPdf: Boolean(pdfBuffer) });
   } catch (err: any) {
-    console.error('AI Summarize Error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to summarize notes.' });
+    console.error('AI Summarize Error:', err?.message || err);
+    return handleAiErrorResponse(res, err, 'Failed to summarize notes.');
   }
 });
 
-// AI Feature 3: Exam Question Paper & Solved Model Answers Generator
-app.post('/api/ai/generate-questions', async (req, res) => {
+// AI Feature 3: Practice Question Paper & Marking Guidance Generator (Explicitly Non-PYQ AI Simulation)
+app.post('/api/ai/generate-questions', aiRateLimiter, async (req, res) => {
   try {
-    const { subjectName, degreeName = 'University Degree', semester, unitTopic } = req.body;
-    const ai = getGeminiClient();
+    const {
+      subjectName,
+      degreeName = 'University Degree',
+      semester,
+      unitTopic,
+      difficulty = 'medium',
+      mcqCount = 3,
+      shortCount = 3,
+      longCount = 2,
+      shortMarks = 2,
+      longMarks = 10
+    } = req.body;
 
-    const prompt = `Create an Official Exam Model Question Paper with step-by-step solutions for ${degreeName} Semester ${semester || 1}.
-Subject: ${subjectName}
-Unit / Topic: ${unitTopic || 'Complete Syllabus'}
+    const cleanSubject = sanitizeAcademicText(subjectName, 140);
+    if (!cleanSubject) {
+      return res.status(400).json({ error: 'subjectName is required to generate a practice question paper.' });
+    }
+
+    const safeSem = Math.min(Math.max(1, Number(semester) || 1), 10);
+    const safeDiff = difficulty === 'easy' || difficulty === 'hard' ? difficulty : 'medium';
+    const safeMcqCount = Math.min(Math.max(0, Number(mcqCount) ?? 3), 10);
+    const safeShortCount = Math.min(Math.max(1, Number(shortCount) || 3), 8);
+    const safeLongCount = Math.min(Math.max(1, Number(longCount) || 2), 5);
+    const safeShortMarks = Math.min(Math.max(1, Number(shortMarks) || 2), 10);
+    const safeLongMarks = Math.min(Math.max(5, Number(longMarks) || 10), 20);
+    const safeTopic = sanitizeAcademicText(unitTopic, 200) || 'Complete Syllabus';
+    const safeDegree = sanitizeAcademicText(degreeName, 100) || 'University Degree';
+
+    const prompt = `Create an AI-GENERATED PRACTICE QUESTION PAPER (for student self-testing, NOT an official university PYQ) with model answers and marking guidance for ${safeDegree} Semester ${safeSem}.
+${wrapUntrustedAcademicContent(`Subject: ${cleanSubject}\nTopic Focus: ${safeTopic}\nDifficulty: ${safeDiff}`, 'Practice Paper Scope')}
 
 Generate:
-1. Short Answer Conceptual Questions (2 marks each) with crisp definition / formula / code / section.
-2. Long Answer Analytical Questions (10 marks each) with structured step-by-step explanation, methodology, code, or case analysis.`;
+1. mcqs: ${safeMcqCount} MCQs (1 mark each) with 4 options, 0-indexed correctAnswerIndex, and concise explanation.
+2. shortQuestions: ${safeShortCount} Short Answer Questions (${safeShortMarks} marks each) with crisp solution and markingGuidance (how marks are awarded).
+3. longQuestions: ${safeLongCount} Long Analytical Questions (${safeLongMarks} marks each) with solutionSteps, markingGuidance, and optional codeOrDiagram.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
+    const parsed = await generateStructuredContent<any>({
+      systemInstruction: PROMPT_INJECTION_GUARD,
       contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            paperTitle: { type: Type.STRING },
-            shortQuestions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  question: { type: Type.STRING },
-                  marks: { type: Type.INTEGER },
-                  solution: { type: Type.STRING }
-                },
-                required: ['question', 'marks', 'solution']
-              }
-            },
-            longQuestions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  question: { type: Type.STRING },
-                  marks: { type: Type.INTEGER },
-                  solutionSteps: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING }
-                  },
-                  codeOrDiagram: { type: Type.STRING }
-                },
-                required: ['question', 'marks', 'solutionSteps']
-              }
+      dedupeKey: buildCacheKey('gen-paper', {
+        cleanSubject,
+        safeSem,
+        safeTopic,
+        safeDiff,
+        safeMcqCount,
+        safeShortCount,
+        safeLongCount
+      }),
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          paperTitle: { type: Type.STRING },
+          mcqs: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                question: { type: Type.STRING },
+                options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                correctAnswerIndex: { type: Type.INTEGER },
+                explanation: { type: Type.STRING },
+                marks: { type: Type.INTEGER }
+              },
+              required: ['question', 'options', 'correctAnswerIndex', 'explanation', 'marks']
             }
           },
-          required: ['paperTitle', 'shortQuestions', 'longQuestions']
+          shortQuestions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                question: { type: Type.STRING },
+                marks: { type: Type.INTEGER },
+                solution: { type: Type.STRING },
+                markingGuidance: { type: Type.STRING }
+              },
+              required: ['question', 'marks', 'solution', 'markingGuidance']
+            }
+          },
+          longQuestions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                question: { type: Type.STRING },
+                marks: { type: Type.INTEGER },
+                solutionSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+                markingGuidance: { type: Type.STRING },
+                codeOrDiagram: { type: Type.STRING }
+              },
+              required: ['question', 'marks', 'solutionSteps', 'markingGuidance']
+            }
+          }
+        },
+        required: ['paperTitle', 'mcqs', 'shortQuestions', 'longQuestions']
+      },
+      validator: (raw) => {
+        if (!Array.isArray(raw?.shortQuestions) || !Array.isArray(raw?.longQuestions)) {
+          throw new AiServiceError(502, 'AI_INVALID_SCHEMA', 'Generated practice paper is missing question sections.');
         }
+        const mcqs = Array.isArray(raw.mcqs) ? raw.mcqs.map((m: any) => ({ ...m, marks: Number(m.marks) || 1 })) : [];
+        const shortQuestions = raw.shortQuestions.map((q: any) => ({ ...q, marks: Number(q.marks) || safeShortMarks }));
+        const longQuestions = raw.longQuestions.map((q: any) => ({ ...q, marks: Number(q.marks) || safeLongMarks }));
+        const totalMarks =
+          mcqs.reduce((s: number, q: any) => s + q.marks, 0) +
+          shortQuestions.reduce((s: number, q: any) => s + q.marks, 0) +
+          longQuestions.reduce((s: number, q: any) => s + q.marks, 0);
+
+        return {
+          paperTitle: String(raw.paperTitle || `AI Practice Paper: ${cleanSubject}`).trim(),
+          isAiPracticePaper: true,
+          disclaimer: 'AI-Generated Practice Paper — For exam preparation only, not an official university PYQ.',
+          difficulty: safeDiff,
+          totalMarks,
+          mcqs,
+          shortQuestions,
+          longQuestions
+        };
       }
     });
 
-    const parsed = JSON.parse(response.text?.trim() || '{}');
     return res.json({ paper: parsed });
   } catch (err: any) {
-    console.error('AI Paper Gen Error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to generate question paper.' });
+    console.error('AI Paper Gen Error:', err?.message || err);
+    return handleAiErrorResponse(res, err, 'Failed to generate AI practice question paper.');
   }
 });
 
 // AI Feature 4: Personal Study Planner
-app.post('/api/ai/generate-study-plan', async (req, res) => {
+app.post('/api/ai/generate-study-plan', aiRateLimiter, optionalAuthenticateToken, async (req, res) => {
   try {
-    const { degreeName = 'B.Tech / University', specialization, semester, targetExamDate, weakSubjects, dailyHoursAvailable } = req.body;
-    const ai = getGeminiClient();
+    const { degreeName = 'University Program', degreeId, specialization, semester, targetExamDate, weakSubjects, dailyHoursAvailable } = req.body;
+    const safeDegree = sanitizeAcademicText(degreeName, 100) || 'University Program';
+    const safeSpec = sanitizeAcademicText(specialization, 100);
+    const safeSem = Math.min(Math.max(1, Number(semester) || 1), 10);
+    const safeHours = Math.min(Math.max(1, Number(dailyHoursAvailable) || 3), 12);
+    const cleanWeak = Array.isArray(weakSubjects)
+      ? weakSubjects.map((s: any) => sanitizeAcademicText(s, 80)).filter(Boolean).join(', ')
+      : sanitizeAcademicText(weakSubjects, 300) || 'Core semester subjects';
+    const cleanExamDate = sanitizeAcademicText(targetExamDate, 100) || 'Upcoming Semester Exams';
 
-    const prompt = `Generate a personalized 4-week exam revision timetable for a ${degreeName} ${specialization ? `(${specialization})` : ''} Semester ${semester} student.
-Target Exam Date: ${targetExamDate || 'Next Month'}
-Focus / Weak Subjects: ${Array.isArray(weakSubjects) ? weakSubjects.join(', ') : weakSubjects || 'Core subjects'}
-Daily Study Availability: ${dailyHoursAvailable || 3} hours/day.
+    const prompt = `Generate a realistic personalized 4-week study timetable for a ${safeDegree}${safeSpec ? ` (${safeSpec})` : ''} Semester ${safeSem} student.
+${wrapUntrustedAcademicContent(`Target Exam Date / Goal: ${cleanExamDate}\nSubjects / Weak Areas: ${cleanWeak}\nDaily Availability: ${safeHours} hours/day`, 'Student Schedule Inputs')}
 
-Create a weekly breakdown containing focus area, daily achievable targets, and key topics.`;
+Each week must include realistic daily study tasks, dedicated revision sessions, practice/problem-solving sessions, and concrete topicsToCover.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
+    const parsed = await generateStructuredContent<any>({
+      systemInstruction: PROMPT_INJECTION_GUARD,
       contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            planGoal: { type: Type.STRING },
-            weeks: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  weekNumber: { type: Type.INTEGER },
-                  focusArea: { type: Type.STRING },
-                  dailyGoal: { type: Type.STRING },
-                  topicsToCover: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING }
-                  }
-                },
-                required: ['weekNumber', 'focusArea', 'dailyGoal', 'topicsToCover']
-              }
+      dedupeKey: buildCacheKey('study-plan', {
+        userId: (req as any).user?.id || req.ip,
+        safeDegree,
+        safeSem,
+        safeHours,
+        cleanWeak,
+        cleanExamDate
+      }),
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          planGoal: { type: Type.STRING },
+          weeks: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                weekNumber: { type: Type.INTEGER },
+                focusArea: { type: Type.STRING },
+                dailyGoal: { type: Type.STRING },
+                revisionSession: { type: Type.STRING },
+                practiceSession: { type: Type.STRING },
+                topicsToCover: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING }
+                }
+              },
+              required: ['weekNumber', 'focusArea', 'dailyGoal', 'revisionSession', 'practiceSession', 'topicsToCover']
             }
-          },
-          required: ['planGoal', 'weeks']
+          }
+        },
+        required: ['planGoal', 'weeks']
+      },
+      validator: (raw) => {
+        if (!raw?.planGoal || !Array.isArray(raw?.weeks) || raw.weeks.length === 0) {
+          throw new AiServiceError(502, 'AI_INVALID_SCHEMA', 'AI returned an invalid study plan.');
         }
+        return {
+          planGoal: String(raw.planGoal).trim(),
+          weeks: raw.weeks.map((w: any, idx: number) => ({
+            weekNumber: Number(w?.weekNumber) || idx + 1,
+            focusArea: String(w?.focusArea || `Week ${idx + 1} Focus`).trim(),
+            dailyGoal: String(w?.dailyGoal || `${safeHours}h focused study`).trim(),
+            revisionSession: String(w?.revisionSession || 'End-of-week active recall review').trim(),
+            practiceSession: String(w?.practiceSession || 'Timed practice exercises & quizzes').trim(),
+            topicsToCover: Array.isArray(w?.topicsToCover) ? w.topicsToCover.map((t: any) => String(t)) : []
+          }))
+        };
       }
     });
 
-    const parsed = JSON.parse(response.text?.trim() || '{}');
-    return res.json({ plan: parsed });
+    let savedPlan = null;
+    const userId = (req as any).user?.id;
+    await dbConnectionPromise;
+    if (userId && mongoose.connection.readyState === 1) {
+      const created = await StudyPlanModel.create({
+        id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        userId,
+        degreeId: degreeId ? normalizeDegreeId(String(degreeId)) : undefined,
+        specializationId: safeSpec || undefined,
+        goal: parsed.planGoal,
+        semester: safeSem,
+        dailyHours: safeHours,
+        weeks: parsed.weeks.map((w: any) => ({
+          weekNumber: w.weekNumber,
+          focusArea: w.focusArea,
+          dailyGoal: `${w.dailyGoal} | Revision: ${w.revisionSession} | Practice: ${w.practiceSession}`,
+          topicsToCover: w.topicsToCover
+        })),
+        createdAt: new Date().toISOString()
+      });
+      savedPlan = created.toJSON();
+    }
+
+    return res.json({ plan: parsed, savedPlan });
   } catch (err: any) {
-    console.error('AI Plan Error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to generate study plan.' });
+    console.error('AI Plan Error:', err?.message || err);
+    return handleAiErrorResponse(res, err, 'Failed to generate study plan.');
   }
 });
 
-// AI Feature 5: AI Tutor Chat (Adapts to Degree & Branch)
-app.post('/api/ai/chat-tutor', async (req, res) => {
+// AI Feature 5: AI Tutor Chat (Single-call history replay preserving user & assistant turns)
+app.post('/api/ai/chat-tutor', aiRateLimiter, async (req, res) => {
   try {
-    const { message, history, contextSubject, degreeName = 'University Engineering & Higher Education', specialization } = req.body;
-    if (!message) return res.status(400).json({ error: 'Message query is required.' });
-
-    const ai = getGeminiClient();
-
-    const systemInstruction = `You are "Smart Study AI", an expert multi-disciplinary Academic Professor and Mentor across B.Tech Engineering (CSE, AI/ML, Robotics, Mechanical), BCA Honours, Law Jurisprudence (BA LLB, BBA LLB), and Multimedia (Animation, VFX, Game Design).
-Current Student Academic Context:
-- Degree: ${degreeName}
-- Specialization: ${specialization || 'Core Track'}
-- Active Subject Context: ${contextSubject || 'General Academic Studies'}
-
-Your goal is to answer student questions with extreme accuracy, clarity, and exam-focused academic depth.
-When answering:
-1. Provide structured bullet points and conceptual breakdown.
-2. If technical/coding: provide clean, well-commented code snippets (Python, C++, Java, ROS 2, PyTorch, Unreal C#, SQL).
-3. If legal: cite relevant bare act sections, landmark case laws, and legal principles.
-4. If multimedia/design: explain visual principles, software steps (Maya, Blender, Unreal 5, Figma), and rendering passes.
-5. Highlight common exam or viva questions.`;
-
-    const chat = ai.chats.create({
-      model: 'gemini-3.6-flash',
-      config: {
-        systemInstruction
-      }
-    });
-
-    // Replay minimal history if provided
-    if (Array.isArray(history) && history.length > 0) {
-      for (const h of history.slice(-4)) {
-        if (h.sender === 'user') {
-          await chat.sendMessage({ message: h.text });
-        }
-      }
+    const { message, history, contextSubject, degreeName = 'University Degree', specialization, semester, syllabusTopics } = req.body;
+    const cleanMessage = sanitizeAcademicText(message, 4000);
+    if (!cleanMessage) {
+      return res.status(400).json({ error: 'Message query is required.' });
     }
 
-    const result = await chat.sendMessage({ message: `[Degree: ${degreeName} | Subject: ${contextSubject || 'General'}] ${message}` });
-    const replyText = result.text || 'I could not process your query at the moment.';
+    const safeDegree = sanitizeAcademicText(degreeName, 100) || 'University Degree';
+    const safeSpec = sanitizeAcademicText(specialization, 100) || 'Core Track';
+    const safeSem = Math.min(Math.max(1, Number(semester) || 1), 10);
+    const safeSubject = sanitizeAcademicText(contextSubject, 160) || 'General Academic Studies';
+    const safeSyllabus = Array.isArray(syllabusTopics)
+      ? syllabusTopics.slice(0, 15).map((t) => sanitizeAcademicText(t, 120)).filter(Boolean).join('; ')
+      : '';
+
+    const systemInstruction = `You are "Smart Study AI", an expert multi-disciplinary Academic Tutor across Engineering (B.Tech), Computer Applications (BCA), Law (BA/BBA LLB), and Multimedia & Design.
+Current Student Context:
+- Degree: ${safeDegree}
+- Specialization: ${safeSpec}
+- Semester: ${safeSem}
+- Active Subject / Focus: ${safeSubject}${safeSyllabus ? `\n- Curriculum Topics: ${safeSyllabus}` : ''}
+
+Instructions:
+1. Give structured, accurate explanations tailored to the student's degree and semester.
+2. Provide clean code snippets, formulas, bare-act citations, or pipeline steps where applicable.
+3. Support follow-up questions directly using the conversation history.
+4. ${PROMPT_INJECTION_GUARD}`;
+
+    const safeHistory = Array.isArray(history)
+      ? history
+          .filter((h: any) => (h?.sender === 'user' || h?.sender === 'ai') && typeof h?.text === 'string')
+          .map((h: any) => ({ sender: h.sender as 'user' | 'ai', text: h.text }))
+      : [];
+
+    const replyText = await sendTutorTurn({
+      systemInstruction,
+      history: safeHistory,
+      message: cleanMessage,
+      dedupeKey: buildCacheKey('chat-tutor', {
+        ip: req.ip,
+        cleanMessage,
+        safeSubject,
+        historyLen: safeHistory.length
+      })
+    });
 
     return res.json({ text: replyText });
   } catch (err: any) {
-    console.error('AI Tutor Error:', err);
-    return res.status(500).json({ error: err.message || 'AI Tutor chat failed.' });
+    console.error('AI Tutor Error:', err?.message || err);
+    return handleAiErrorResponse(res, err, 'AI Tutor chat failed.');
   }
 });
 
@@ -1443,6 +2706,7 @@ const executeWithPiston = async (language: string, sourceCode: string, stdin: st
   try {
     const response = await fetch('https://emkc.org/api/v2/piston/execute', {
       method: 'POST',
+      signal: AbortSignal.timeout(8000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         language: runtime.language,
@@ -1495,7 +2759,8 @@ const executeWithPiston = async (language: string, sourceCode: string, stdin: st
  * POST /api/code/run
  * Relays source code and test cases to execution engine and returns execution results, run time, and memory.
  */
-app.post('/api/code/run', async (req, res) => {
+app.post('/api/code/run', optionalAuthenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   try {
     const { language = 'python', sourceCode, stdin, problemId, isSubmit = false, customTestCases } = req.body;
 
@@ -1503,7 +2768,9 @@ app.post('/api/code/run', async (req, res) => {
       return res.status(400).json({ error: 'Source code is required for execution.' });
     }
 
-    const problem = problemId ? db.problems.find((p) => p.id === problemId) : null;
+    const problem = problemId
+      ? (await ProblemModel.findOne({ $or: [{ id: problemId }, { slug: problemId }] }).lean() as Problem | null)
+      : null;
     let testCasesToRun: { id: string; input: string; expectedOutput: string; isHidden?: boolean }[] = [];
 
     if (customTestCases && Array.isArray(customTestCases) && customTestCases.length > 0) {
@@ -1588,7 +2855,27 @@ app.post('/api/code/run', async (req, res) => {
       testCaseResults: testResults
     };
 
-    return res.json({ result: executionResult });
+    const userId = (req as any).user?.id;
+    let savedSubmission = null;
+    if (userId && isSubmit && problem) {
+      const created = await CodeSubmissionModel.create({
+        id: `subm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        userId,
+        problemId: problem.id,
+        problemTitle: problem.title,
+        language,
+        sourceCode,
+        status: executionResult.status,
+        passedTestCases: passedCount,
+        totalTestCases: testCasesToRun.length,
+        executionTimeMs: executionResult.executionTimeMs,
+        memoryKb: executionResult.memoryKb,
+        createdAt: new Date().toISOString()
+      });
+      savedSubmission = created.toJSON();
+    }
+
+    return res.json({ result: executionResult, submission: savedSubmission });
   } catch (err: any) {
     console.error('Code Run Error:', err);
     return res.status(500).json({ error: err.message || 'Failed to execute code.' });
@@ -1602,137 +2889,148 @@ app.post('/api/code/run', async (req, res) => {
  * - "Analyze Time Complexity": Returns Big-O time and space complexity analysis.
  * - "Socratic Hint": Step-by-step guidance.
  */
-app.post('/api/code/ai-help', async (req, res) => {
+app.post('/api/code/ai-help', aiRateLimiter, async (req, res) => {
   try {
     const { action = 'debug', code, language = 'python', problemTitle, problemDescription, errorLogs, testCaseVerdict } = req.body;
+    const validActions = ['debug', 'complexity', 'hint'];
+    const supportedLangs = ['python', 'py', 'javascript', 'js', 'node', 'cpp', 'c++', 'c', 'java'];
 
-    if (!code) {
+    const cleanCode = sanitizeAcademicText(code, 20000);
+    if (!cleanCode) {
       return res.status(400).json({ error: 'Code is required for AI analysis.' });
     }
-
-    const ai = getGeminiClient();
-
-    let prompt = '';
-    if (action === 'debug') {
-      prompt = `You are a world-class Computer Science Teaching Assistant and Competitive Programming Mentor.
-The student is trying to solve the problem: "${problemTitle || 'Coding Problem'}" in ${language}.
-
-Problem Statement:
-${problemDescription || 'N/A'}
-
-Student's Current Source Code (${language}):
-\`\`\`${language}
-${code}
-\`\`\`
-
-Execution Errors / Test Verdict:
-${errorLogs || testCaseVerdict || 'Code produced a Wrong Answer or Runtime issue.'}
-
-YOUR TASK:
-1. Explain the root cause of the error or bug in simple, intuitive terms.
-2. Provide a SOCRATIC HINT (do NOT write the complete full working solution code directly! Encourage the student to think through the logic).
-3. Point out edge cases (e.g. empty inputs, negative numbers, single element, boundary conditions) they might have overlooked.
-4. Give a small 1-2 line pseudo-code pointer or conceptual fix.`;
-    } else if (action === 'complexity') {
-      prompt = `You are an Algorithm & Data Structures Specialist.
-Analyze the Time Complexity and Space Complexity of the following ${language} code for "${problemTitle || 'Algorithm'}".
-
-Source Code:
-\`\`\`${language}
-${code}
-\`\`\`
-
-Provide:
-1. Worst-case Time Complexity in Big-O notation (e.g., O(N), O(N log N), O(N^2)) with step-by-step mathematical reasoning.
-2. Auxiliary Space Complexity in Big-O notation (e.g., O(1), O(N) for hash maps/recursion stacks).
-3. Bottleneck Analysis: Identify which loops, recursive calls, or data structures take the most resources.
-4. Optimization suggestions (e.g. can this be reduced from O(N^2) to O(N) using a Hash Table or Two Pointers?).`;
-    } else {
-      prompt = `You are an expert Coding Mentor. Give the student a helpful, conceptual algorithmic hint for the problem "${problemTitle || 'Algorithm'}" without spoiling the full solution code.
-Code context:
-\`\`\`${language}
-${code}
-\`\`\``;
+    const cleanAction = validActions.includes(String(action)) ? String(action) : 'debug';
+    const cleanLang = String(language || 'python').toLowerCase();
+    if (!supportedLangs.includes(cleanLang)) {
+      return res.status(400).json({ error: 'Unsupported language. Supported languages: Python, JavaScript, C++, C, Java.' });
     }
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
+    const cleanTitle = sanitizeAcademicText(problemTitle, 140) || 'Coding Problem';
+    const cleanDesc = sanitizeAcademicText(problemDescription, 2000);
+    const cleanErr = sanitizeAcademicText(errorLogs || testCaseVerdict, 2000);
+    const codeBlock = wrapUntrustedAcademicContent(cleanCode, `Student ${cleanLang} Source Code`);
+
+    let prompt = '';
+    if (cleanAction === 'debug') {
+      prompt = `You are a Computer Science Teaching Assistant. Explain the bug educationally without providing the complete solution code, and suggest edge cases to verify.
+Problem: ${cleanTitle}
+${cleanDesc ? `Description: ${cleanDesc}\n` : ''}${cleanErr ? `Execution Output: ${cleanErr}\n` : ''}${codeBlock}`;
+    } else if (cleanAction === 'complexity') {
+      prompt = `You are an Algorithm & Data Structures Specialist. Analyze worst-case Time Complexity, Auxiliary Space Complexity, bottlenecks, and possible optimizations for this ${cleanLang} solution.
+Problem: ${cleanTitle}
+${codeBlock}`;
+    } else {
+      prompt = `You are a Coding Mentor. Provide a conceptual Socratic hint without giving away the full code for "${cleanTitle}".
+${codeBlock}`;
+    }
+
+    const cacheKey = buildCacheKey('code-ai-help', { cleanAction, cleanLang, cleanTitle, cleanCode, cleanErr });
+    const parsed = await generateStructuredContent<any>({
+      systemInstruction: PROMPT_INJECTION_GUARD,
       contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            analysis: { type: Type.STRING },
-            timeComplexity: { type: Type.STRING },
-            spaceComplexity: { type: Type.STRING },
-            hints: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING }
-            },
-            suggestedFixConcept: { type: Type.STRING }
+      cacheKey,
+      cacheTtlMs: 5 * 60 * 1000,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          analysis: { type: Type.STRING },
+          timeComplexity: { type: Type.STRING },
+          spaceComplexity: { type: Type.STRING },
+          hints: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING }
           },
-          required: ['analysis']
+          suggestedFixConcept: { type: Type.STRING }
+        },
+        required: ['analysis']
+      },
+      validator: (raw) => {
+        if (!raw?.analysis || typeof raw.analysis !== 'string') {
+          throw new AiServiceError(502, 'AI_INVALID_SCHEMA', 'AI returned an empty coding analysis.');
         }
+        return raw;
       }
     });
 
-    const parsed = JSON.parse(response.text?.trim() || '{}');
     return res.json({
       aiHelp: {
-        action,
-        analysis: parsed.analysis || 'Analysis complete.',
+        action: cleanAction,
+        analysis: parsed.analysis.trim(),
         timeComplexity: parsed.timeComplexity,
         spaceComplexity: parsed.spaceComplexity,
-        hints: parsed.hints || [],
+        hints: Array.isArray(parsed.hints) ? parsed.hints : [],
         suggestedFixConcept: parsed.suggestedFixConcept
       }
     });
   } catch (err: any) {
-    console.error('AI Code Help Error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to get AI coding assistance.' });
+    console.error('AI Code Help Error:', err?.message || err);
+    return handleAiErrorResponse(res, err, 'Failed to get AI coding assistance.');
   }
 });
 
-// Coding Problems REST Endpoints
-app.get('/api/coding/problems', (req, res) => {
+// Coding Problems & Submission History REST Endpoints (MongoDB Persisted)
+app.get('/api/coding/problems', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   const { difficulty, category, degreeTrack, search } = req.query;
-  let list = [...db.problems];
+  const docs = await ProblemModel.find().sort({ id: 1 }).lean();
+  let list = (docs as any[]).map((p) => ({ ...p, id: String(p.id || p._id) }));
 
   if (difficulty) {
-    list = list.filter((p) => p.difficulty.toLowerCase() === String(difficulty).toLowerCase());
+    list = list.filter((p) => String(p.difficulty).toLowerCase() === String(difficulty).toLowerCase());
   }
   if (category) {
-    list = list.filter((p) => p.category.toLowerCase() === String(category).toLowerCase());
+    list = list.filter((p) => String(p.category).toLowerCase() === String(category).toLowerCase());
   }
   if (degreeTrack && degreeTrack !== 'all') {
     list = list.filter((p) => p.degreeTrack === 'all' || p.degreeTrack === degreeTrack);
   }
   if (search) {
     const q = String(search).toLowerCase();
-    list = list.filter((p) => p.title.toLowerCase().includes(q) || p.category.toLowerCase().includes(q) || (p.tags && p.tags.some((t) => t.toLowerCase().includes(q))));
+    list = list.filter(
+      (p) =>
+        String(p.title).toLowerCase().includes(q) ||
+        String(p.category).toLowerCase().includes(q) ||
+        (Array.isArray(p.tags) && p.tags.some((t: string) => t.toLowerCase().includes(q)))
+    );
   }
 
   return res.json({ problems: list });
 });
 
-app.get('/api/coding/problems/:id', (req, res) => {
-  const problem = db.problems.find((p) => p.id === req.params.id || p.slug === req.params.id);
-  if (!problem) return res.status(404).json({ error: 'Coding problem not found.' });
-  return res.json({ problem });
+app.get('/api/coding/submissions', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const query: Record<string, any> = { userId };
+  if (req.query.problemId) query.problemId = String(req.query.problemId);
+  const submissions = await CodeSubmissionModel.find(query).sort({ createdAt: -1 }).limit(30).lean();
+  return res.json({ submissions: submissions.map((s: any) => ({ ...s, id: s.id || s._id.toString() })) });
 });
 
-app.post('/api/coding/problems', (req, res) => {
+app.get('/api/coding/problems/:id', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const problem = await ProblemModel.findOne({ $or: [{ id: req.params.id }, { slug: req.params.id }] }).lean();
+  if (!problem) return res.status(404).json({ error: 'Coding problem not found.' });
+  return res.json({ problem: { ...problem, id: (problem as any).id || (problem as any)._id.toString() } });
+});
+
+app.post('/api/coding/problems', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   try {
     const { title, difficulty, category, degreeTrack, description, sampleInput, sampleOutput, constraints, hints, starterCode, testCases, tags } = req.body;
     if (!title || !description || !sampleInput || !sampleOutput) {
       return res.status(400).json({ error: 'Title, description, sampleInput, and sampleOutput are required.' });
     }
 
-    const newProblem: Problem = {
+    const slug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const duplicate = await ProblemModel.findOne({ slug }).lean();
+    if (duplicate) {
+      return res.status(409).json({ error: 'A coding problem with this slug already exists.' });
+    }
+
+    const created = await ProblemModel.create({
       id: `prob-${Date.now()}`,
-      title,
-      slug: title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      title: String(title).trim(),
+      slug,
       difficulty: difficulty || 'Medium',
       category: category || 'General Algorithms',
       degreeTrack: degreeTrack || 'all',
@@ -1753,10 +3051,9 @@ app.post('/api/coding/problems', (req, res) => {
       ],
       tags: tags || ['Algorithm', 'Data Structures'],
       acceptanceRate: '75%'
-    };
+    });
 
-    db.problems.unshift(newProblem);
-    return res.status(201).json({ problem: newProblem });
+    return res.status(201).json({ problem: created.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to create problem.' });
   }
@@ -1766,66 +3063,69 @@ app.post('/api/coding/problems', (req, res) => {
 // 9. AI-POWERED INTERNSHIP GUIDANCE & ACADEMIC ROADMAP SYSTEM API
 // ===================================================================
 
-// Module 1: AI Skill-Based Internship Advisor (Powered by Gemini)
-app.post('/api/career/guidance', generateCareerGuidance);
-
-// Module 2: Semester-Aligned Academic Internship Roadmaps
+app.post('/api/career/guidance', aiRateLimiter, generateCareerGuidance);
 app.get('/api/career/academic-roadmap', getAcademicRoadmap);
 
-app.get('/api/internships', (req, res) => {
+app.get('/api/internships', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   const { degree, sourcePlatform, location, search } = req.query;
-  let list = [...db.internships];
+  const docs = await InternshipOpportunityModel.find().lean();
+  let list = (docs as any[]).map((i) => ({ ...i, id: String(i.id || i._id) }));
 
   if (degree && degree !== 'all') {
     const dId = normalizeDegreeId(String(degree));
     list = list.filter((i) => i.degreeCategory === 'all' || i.degreeCategory === dId);
   }
   if (sourcePlatform && sourcePlatform !== 'all') {
-    list = list.filter((i) => i.sourcePlatform.toLowerCase() === String(sourcePlatform).toLowerCase());
+    list = list.filter((i) => String(i.sourcePlatform).toLowerCase() === String(sourcePlatform).toLowerCase());
   }
   if (location && location !== 'all') {
     const locLower = String(location).toLowerCase();
-    list = list.filter((i) => i.location.toLowerCase().includes(locLower));
+    list = list.filter((i) => String(i.location).toLowerCase().includes(locLower));
   }
   if (search) {
     const q = String(search).toLowerCase();
-    list = list.filter((i) => 
-      i.title.toLowerCase().includes(q) || 
-      i.company.toLowerCase().includes(q) || 
-      i.description.toLowerCase().includes(q) ||
-      i.tags.some((t) => t.toLowerCase().includes(q))
+    list = list.filter((i) =>
+      String(i.title).toLowerCase().includes(q) ||
+      String(i.company).toLowerCase().includes(q) ||
+      String(i.description).toLowerCase().includes(q) ||
+      (Array.isArray(i.tags) && i.tags.some((t: string) => t.toLowerCase().includes(q)))
     );
   }
 
   return res.json({ internships: list });
 });
 
-app.get('/api/internships/:id', (req, res) => {
-  const internship = db.internships.find((i) => i.id === req.params.id);
-  if (!internship) return res.status(404).json({ error: 'Internship not found.' });
-  return res.json({ internship });
+// Student Kanban Applications Tracker (MUST be registered BEFORE /api/internships/:id)
+app.get('/api/internships/applications', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const userApps = await UserApplicationModel.find({ userId }).sort({ createdAt: -1 }).lean();
+  return res.json({ applications: userApps.map((a: any) => ({ ...a, id: a.id || a._id.toString() })) });
 });
 
-// Student Kanban Applications Tracker
-app.get('/api/internships/applications', (req, res) => {
-  const userId = (req.query.userId as string) || 'u-student-1';
-  const userApps = db.applications.filter((a) => a.userId === userId);
-  return res.json({ applications: userApps });
-});
-
-app.post('/api/internships/applications', (req, res) => {
+app.post('/api/internships/applications', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
   try {
-    const { userId, internshipId, jobTitle, company, degreeCategory, status, stipend, location, notes, interviewDate } = req.body;
+    const userId = (req as any).user.id;
+    const { internshipId, jobTitle, company, degreeCategory, status, stipend, location, notes, interviewDate } = req.body;
     if (!jobTitle || !company) {
       return res.status(400).json({ error: 'Job title and company name are required.' });
     }
 
-    const newApp: UserApplication = {
-      id: `app-${Date.now()}`,
-      userId: userId || 'u-student-1',
+    if (internshipId) {
+      const dup = await UserApplicationModel.findOne({ userId, internshipId }).lean();
+      if (dup) {
+        return res.status(409).json({ error: 'This internship is already tracked in your Kanban board.' });
+      }
+    }
+
+    const created = await UserApplicationModel.create({
+      id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId,
       internshipId,
-      jobTitle,
-      company,
+      jobTitle: String(jobTitle).trim(),
+      company: String(company).trim(),
       degreeCategory: degreeCategory || 'all',
       appliedDate: new Date().toISOString().split('T')[0],
       status: status || 'Applied',
@@ -1833,98 +3133,108 @@ app.post('/api/internships/applications', (req, res) => {
       location: location || 'Remote / Hybrid',
       notes: notes || '',
       interviewDate,
-      rounds: [
-        { name: 'Application Submitted', completed: true }
-      ]
-    };
+      rounds: [{ name: 'Application Submitted', completed: true }]
+    });
 
-    db.applications.unshift(newApp);
-    return res.status(201).json({ application: newApp });
+    return res.status(201).json({ application: created.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to add application.' });
   }
 });
 
-app.patch('/api/internships/applications/:id', (req, res) => {
-  const appItem = db.applications.find((a) => a.id === req.params.id);
-  if (!appItem) return res.status(404).json({ error: 'Application not found.' });
-
+app.patch('/api/internships/applications/:id', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
   const { status, notes, interviewDate, rounds, stipend } = req.body;
-  if (status) appItem.status = status;
-  if (notes !== undefined) appItem.notes = notes;
-  if (interviewDate !== undefined) appItem.interviewDate = interviewDate;
-  if (rounds) appItem.rounds = rounds;
-  if (stipend) appItem.stipend = stipend;
+  const updates: Record<string, any> = {};
+  if (status) updates.status = status;
+  if (notes !== undefined) updates.notes = notes;
+  if (interviewDate !== undefined) updates.interviewDate = interviewDate;
+  if (rounds) updates.rounds = rounds;
+  if (stipend !== undefined) updates.stipend = stipend;
 
-  return res.json({ application: appItem });
+  const updated = await UserApplicationModel.findOneAndUpdate(
+    { id: req.params.id, userId },
+    { $set: updates },
+    { new: true }
+  );
+  if (!updated) return res.status(404).json({ error: 'Application not found.' });
+  return res.json({ application: updated.toJSON() });
 });
 
-app.delete('/api/internships/applications/:id', (req, res) => {
-  const index = db.applications.findIndex((a) => a.id === req.params.id);
-  if (index === -1) return res.status(404).json({ error: 'Application not found.' });
-  db.applications.splice(index, 1);
+app.delete('/api/internships/applications/:id', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const deleted = await UserApplicationModel.findOneAndDelete({ id: req.params.id, userId });
+  if (!deleted) return res.status(404).json({ error: 'Application not found.' });
   return res.json({ success: true, message: 'Application removed from tracker.' });
 });
 
-// AI Cold-Email & Cover Letter Generator Endpoint
-app.post('/api/ai/generate-cover-letter', async (req, res) => {
-  try {
-    const { degreeName = 'B.Tech / University', specialization, targetCompany, targetRole, studentSkills, experienceOrProjects, tone = 'confident' } = req.body;
+app.get('/api/internships/:id', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const internship = await InternshipOpportunityModel.findOne({ id: req.params.id }).lean();
+  if (!internship) return res.status(404).json({ error: 'Internship not found.' });
+  return res.json({ internship: { ...internship, id: (internship as any).id || (internship as any)._id.toString() } });
+});
 
-    if (!targetCompany || !targetRole) {
+// AI Cold-Email & Cover Letter Generator Endpoint
+app.post('/api/ai/generate-cover-letter', aiRateLimiter, async (req, res) => {
+  try {
+    const { degreeName = 'University Degree', specialization, targetCompany, targetRole, studentSkills, experienceOrProjects, tone = 'confident' } = req.body;
+
+    const cleanCompany = sanitizeAcademicText(targetCompany, 120);
+    const cleanRole = sanitizeAcademicText(targetRole, 120);
+    if (!cleanCompany || !cleanRole) {
       return res.status(400).json({ error: 'Target company and target role are required.' });
     }
 
-    const ai = getGeminiClient();
+    const cleanDegree = sanitizeAcademicText(degreeName, 100) || 'University Degree';
+    const cleanSpec = sanitizeAcademicText(specialization, 100) || 'Academic Track';
+    const cleanSkills = Array.isArray(studentSkills)
+      ? studentSkills.map((s: any) => sanitizeAcademicText(s, 60)).filter(Boolean).join(', ')
+      : sanitizeAcademicText(studentSkills, 250) || 'Domain proficiency';
+    const cleanExp = sanitizeAcademicText(experienceOrProjects, 2000) || 'Course projects and domain problem solving.';
+    const cleanTone = sanitizeAcademicText(tone, 30) || 'confident';
 
-    const prompt = `You are a Principal Career Coach & Executive Recruiter specializing in student internship placements across Engineering (B.Tech/BCA), Corporate & Litigation Law, and Multimedia/Design.
+    const prompt = `Draft an outreach email and ATS cover letter for a ${cleanDegree} (${cleanSpec}) student.
+${wrapUntrustedAcademicContent(`Target Organization: ${cleanCompany}\nTarget Role: ${cleanRole}\nSkills: ${cleanSkills}\nExperience/Projects: ${cleanExp}\nTone: ${cleanTone}`, 'Student Application Context')}
+Generate coldEmailSubject, coldEmailBody (<=120 words), formal coverLetter (250-350 words), and 3 keyHighlights.`;
 
-Student Profile:
-- Degree: ${degreeName} (${specialization || 'Academic Track'})
-- Target Organization: ${targetCompany}
-- Target Position: ${targetRole}
-- Core Skills: ${Array.isArray(studentSkills) ? studentSkills.join(', ') : studentSkills || 'Domain proficiency'}
-- Highlighted Experience / Projects / Moot Courts / Portfolio: ${experienceOrProjects || 'Strong academic foundation, course capstones, and problem-solving experience.'}
-- Writing Tone: ${tone}
-
-YOUR TASK:
-Generate TWO distinct, high-impact outreach assets:
-1. Short, high-conversion Cold Email / LinkedIn InMail to Hiring Managers / Partners (Subject Line + max 120-word crisp body with strong CTA).
-2. Comprehensive, ATS-Optimized Formal Cover Letter (250-350 words) adhering strictly to industry standards (e.g. Tech SDE, Tier-1 Law Firm, or Creative Studio).
-3. 3 Key Bullet Highlights emphasizing quantifiable impact.`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
+    const parsed = await generateStructuredContent<any>({
+      systemInstruction: PROMPT_INJECTION_GUARD,
       contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            coldEmailSubject: { type: Type.STRING },
-            coldEmailBody: { type: Type.STRING },
-            coverLetter: { type: Type.STRING },
-            keyHighlights: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING }
-            }
-          },
-          required: ['coldEmailSubject', 'coldEmailBody', 'coverLetter', 'keyHighlights']
+      cacheKey: buildCacheKey('cover-letter', { cleanCompany, cleanRole, cleanDegree, cleanSkills, cleanExp, cleanTone }),
+      cacheTtlMs: 5 * 60 * 1000,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          coldEmailSubject: { type: Type.STRING },
+          coldEmailBody: { type: Type.STRING },
+          coverLetter: { type: Type.STRING },
+          keyHighlights: { type: Type.ARRAY, items: { type: Type.STRING } }
+        },
+        required: ['coldEmailSubject', 'coldEmailBody', 'coverLetter', 'keyHighlights']
+      },
+      validator: (raw) => {
+        if (!raw?.coverLetter || !raw?.coldEmailBody) {
+          throw new AiServiceError(502, 'AI_INVALID_SCHEMA', 'AI returned incomplete cover letter assets.');
         }
+        return raw;
       }
     });
 
-    const parsed = JSON.parse(response.text?.trim() || '{}');
     return res.json({ coverLetterData: parsed });
   } catch (err: any) {
-    console.error('AI Cover Letter Error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to generate cover letter.' });
+    console.error('AI Cover Letter Error:', err?.message || err);
+    return handleAiErrorResponse(res, err, 'Failed to generate cover letter.');
   }
 });
 
 // ==========================================
 // 10. SERVE FRONTEND (Vite / Production Static)
 // ==========================================
+let dbConnectionPromise: Promise<void> = Promise.resolve();
+
 async function connectToDatabase() {
   const mongoUri = process.env.MONGODB_URI;
   if (!mongoUri) {
@@ -1942,6 +3252,10 @@ async function connectToDatabase() {
 }
 
 async function startServer() {
+  if (!process.env.JWT_SECRET?.trim()) {
+    console.error('⚠️ Configuration error: JWT_SECRET environment variable is not set. Authentication endpoints will fail closed until configured.');
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -1958,7 +3272,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Smart Study Buddy Multi-Degree Server active at http://0.0.0.0:${PORT}`);
-    void connectToDatabase();
+    dbConnectionPromise = connectToDatabase();
   });
 }
 

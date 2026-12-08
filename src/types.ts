@@ -79,9 +79,11 @@ export interface Note {
   degreeId?: DegreeId;
   specializationId?: string;
   semester: number;
+  module?: string;
   topic: string;
   content: string;
   fileType: 'pdf' | 'text' | 'markdown';
+  fileSize?: string;
   summary?: string;
   flashcards?: Flashcard[];
   likes: number;
@@ -89,6 +91,26 @@ export interface Note {
   authorName: string;
   isVerified?: boolean;
   createdAt: string;
+}
+
+export type PyqExamType = 'End-Sem' | 'Mid-Sem' | 'Supplementary' | 'Internal' | 'Practical';
+
+export interface PyqPaper {
+  id: string;
+  title: string;
+  degreeId: DegreeId;
+  specializationId?: string;
+  semester: number;
+  subjectId: string;
+  subjectName: string;
+  subjectCode?: string;
+  examYear: number;
+  examType: PyqExamType;
+  fileUrl: string;
+  fileName: string;
+  fileSize: string;
+  uploadedBy: string;
+  uploadedAt: string;
 }
 
 export interface QuizQuestion {
@@ -181,7 +203,7 @@ export interface StudyPlan {
 export interface Resource {
   id: string;
   title: string;
-  category: 'PDF Note' | 'Book' | 'Lab Manual' | 'PYQ' | 'Video Tutorial' | 'Project Code';
+  category: 'PDF Note' | 'Book' | 'Lab Manual' | 'PYQ' | 'Video Tutorial' | 'Project Code' | 'Documentation';
   subjectId: string;
   subjectName: string;
   degreeId?: DegreeId;
@@ -446,5 +468,20 @@ export interface AcademicInternshipRoadmap {
   subjectMappings: SubjectCompetencyMapping[];
   milestones: SemesterRoadmapMilestone[];
   readinessChecklist: string[];
+}
+
+export interface CodeSubmission {
+  id: string;
+  userId: string;
+  problemId: string;
+  problemTitle: string;
+  language: CodeLanguage;
+  sourceCode: string;
+  status: ExecutionResult['status'];
+  passedTestCases: number;
+  totalTestCases: number;
+  executionTimeMs: number;
+  memoryKb: number;
+  createdAt: string;
 }
 

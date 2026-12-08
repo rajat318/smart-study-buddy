@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   X, 
   Check, 
@@ -43,6 +43,17 @@ export const DegreeSelectorModal: React.FC<DegreeSelectorModalProps> = ({
   );
 
   const [tempSemester, setTempSemester] = useState<number>(selectedSemester);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setTempDegreeId(selectedDegree.id);
+    const matchedSpec =
+      selectedSpecialization && selectedDegree.specializations.some((s) => s.id === selectedSpecialization.id)
+        ? selectedSpecialization.id
+        : selectedDegree.specializations[0].id;
+    setTempSpecId(matchedSpec);
+    setTempSemester(Math.min(Math.max(1, selectedSemester), selectedDegree.totalSemesters));
+  }, [isOpen, selectedDegree, selectedSpecialization, selectedSemester]);
 
   if (!isOpen) return null;
 

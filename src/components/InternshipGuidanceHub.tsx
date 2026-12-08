@@ -72,6 +72,7 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
 
   // AI Guidance Generation State
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [guidanceError, setGuidanceError] = useState<string | null>(null);
   const [guidanceReport, setGuidanceReport] = useState<CareerGuidanceReport | null>(null);
   const [copiedBulletIdx, setCopiedBulletIdx] = useState<number | null>(null);
   const [copiedSection, setCopiedSection] = useState<string | null>(null);
@@ -173,9 +174,10 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
 
   // Generate Career Guidance Report via API
   const handleGenerateGuidance = async () => {
-    if (!targetRole.trim()) return;
+    if (!targetRole.trim() || isLoading) return;
 
     setIsLoading(true);
+    setGuidanceError(null);
     try {
       const payload: CareerGuidanceRequest = {
         degreeId,
@@ -192,16 +194,16 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
         body: JSON.stringify(payload)
       });
 
+      const data = await response.json();
       if (!response.ok) {
-        throw new Error(`Server returned error ${response.status}`);
+        throw new Error(data.error || `AI career guidance unavailable (${response.status}).`);
       }
 
-      const data = await response.json();
       if (data.report) {
         setGuidanceReport(data.report);
       }
     } catch (err: any) {
-      console.error('Failed to generate career guidance:', err);
+      setGuidanceError(err.message || 'Failed to generate AI career guidance.');
     } finally {
       setIsLoading(false);
     }
@@ -478,7 +480,12 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
             </div>
 
             {/* CTA Button */}
-            <div className="pt-2">
+            <div className="pt-2 space-y-3">
+              {guidanceError && (
+                <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-medium">
+                  {guidanceError}
+                </div>
+              )}
               <button
                 type="button"
                 disabled={isLoading || !targetRole.trim()}
