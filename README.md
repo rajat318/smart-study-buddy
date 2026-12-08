@@ -1,108 +1,176 @@
 # Smart Study Buddy
 
-A multi-degree academic preparation, study productivity, and AI-assisted learning platform built with React, TypeScript, Express, MongoDB, and the Google Gemini API. Supports **B.Tech**, **BCA Honours**, **Law (BA/BBA LLB)**, and **Multimedia & Design** curricula across all semesters.
+**Smart Study Buddy** is a full-stack multi-degree academic preparation, study productivity, and AI-assisted learning web application built for undergraduate university students and faculty administrators. It supports **B.Tech (CSE / AI & ML / Core)**, **BCA Honours**, **Law (BA/BBA LLB)**, and **Multimedia & Design** curricula across all semesters.
 
 ---
 
-## Tech Stack
+## Problem Statement
 
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, React Router v7, Monaco Editor, Lucide Icons, Motion
-- **Backend:** Node.js, Express 4, Multer (PDF uploads), JWT (`jsonwebtoken`), password hashing (`bcryptjs`)
-- **Database:** MongoDB with Mongoose 9
-- **AI Integration:** Google GenAI SDK (`@google/genai`) with centralized retry, rate-limiting, caching, and prompt-injection guards
+Undergraduate students across technical and non-technical disciplines typically rely on scattered folders of PDFs, unverified third-party notes, generic study timers, disconnected internship boards, and unguided AI chatbots that lack degree, specialization, or semester context. Faculty and administrators also lack a lightweight centralized workflow to manage multi-degree syllabi, upload validated PDF notes and Previous Year Question Papers (PYQs), track AI service telemetry, and govern student accounts cleanly.
 
 ---
 
-## Implemented Features
+## Proposed Solution
 
-### Authentication & Role-Based Access Control
-- Persistent student and admin accounts in MongoDB (`platformusers`) using `bcryptjs` password hashing.
-- JWT authentication (`JWT_SECRET` required via environment variable), route guards, and profile synchronization (`degreeId`, `specializationId`, `semester`).
-- Separate Admin Faculty Desk protected by strict admin role verification (`403` rejection for non-admin users).
-
-### Academic Curriculum, Notes, PYQs & Learning Resources
-- **Dynamic Multi-Degree Curriculum:** Semester-by-semester subject catalog synchronized with MongoDB (`degrees`, `subjects`) with live notes and PYQ counts.
-- **PDF Notes Repository:** Admin PDF uploads (with MIME/extension and `%PDF-` magic-header validation) + student search, filtering by semester/subject/module/format, embedded PDF preview modal, and direct download.
-- **Previous Year Question Papers (PYQs):** Dedicated `pyqs` archive filterable by degree, semester, subject, examination year, and examination type (`End-Sem`, `Mid-Sem`, `Supplementary`, `Internal`, `Practical`), clearly separated from AI practice papers.
-- **Learning Resources:** YouTube videos/playlists, PDF notes, documentation, and reference books organized by curriculum with URL validation.
-
-### Gemini AI Features (`src/services/geminiService.ts`)
-- **AI Academic Tutor:** Multi-turn chat tutor retaining user and assistant conversation history with degree, specialization, semester, and syllabus context.
-- **AI Notes Summarizer & Flashcards:** Summarizes both pasted notes and uploaded/stored PDFs (up to 20 MB) into executive summaries, concepts/definitions, formulas/syntax rules, revision takeaways, and flashcards.
-- **AI Quiz Generator & Practice Question Papers:** Curriculum-aligned MCQ quizzes (scored and saved to MongoDB `quizresults`) plus simulated practice papers with marking guidance, print, and download.
-- **AI Study Planner & Career Guidance:** 4-week study/revision/practice schedules saved to MongoDB (`studyplans`), skill-gap analysis, ATS cover letter/outreach drafting, and Socratic coding help inside the **Coding & Practice Arena**.
-
-### Productivity & Career Tracking
-- **Pomodoro Focus Timer:** Wall-clock synchronized countdown preserving state across tab switches and page refreshes, configurable intervals, optional browser/audio alerts, and duplicate-safe MongoDB focus session logging (`focussessions`).
-- **Study To-Do Tracker & Study Planner:** User-isolated MongoDB task CRUD (`todos`) with categories, priorities, due dates, overdue/upcoming filters, plus persistent AI Study Plans (`studyplans`) with weekly topic completion and duplicate-safe To-Do synchronization.
-- **Student Progress & Genuine Study Streak:** Consolidated MongoDB analytics (`/api/progress/overview`) and timezone-aware consecutive-day streak computation built strictly from recorded study activity.
-- **Career Roadmaps & Internships:** Career Roadmap progress (`roadmapprogresses`), Coding Problem submission history (`codesubmissions`), Internship bookmarks (`internshipbookmarks`), and Kanban applications (`userapplications`).
-
-### Admin Portal & Governance (`/admin`)
-- **Real-Time Analytics Overview:** Live MongoDB counts across students (active/suspended), degrees, specializations, subjects, PDF notes, PYQs, resources, coding problems, internships, career roadmaps, and AI telemetry.
-- **Academic & Content Management:** Centralized CRUD with search/filter, duplicate prevention (`409`), and linked-content deletion guards (`409`) across degrees, specializations, semesters (`semesterconfigs`), subjects, career roadmaps (`roadmaps`), coding problems (`problems`), and internships (`internshipopportunities`).
-- **Student Directory & Governance:** Paginated student search/filtering, one-click Activate/Suspend status enforcement (blocking suspended login & API calls with `403`), persistent Admin Audit Logs (`adminauditlogs`), and AI Operational Monitoring (`aiusagelogs`).
+Smart Study Buddy unifies multi-degree curriculum navigation, faculty-curated PDF/PYQ repositories, context-aware Google Gemini AI study tools, persistent study productivity tools, coding practice, and internship tracking into a single React + Express + MongoDB platform with strict role-based access control (`student` and `admin`) and environment-driven deployment configuration.
 
 ---
 
-## Local Installation
+## Main Features
+
+### Student Experience (`/dashboard`)
+- **Multi-Degree Curriculum Explorer:** Dynamic degree, specialization, and semester selection synchronized with MongoDB (`degrees`, `subjects`, `semesterconfigs`) with live counts of attached notes and PYQs.
+- **PDF Notes Hub & Embedded Viewer:** Search and filter faculty-uploaded PDFs and markdown notes by degree, specialization, semester, subject, module, and format; preview PDFs inline and download directly.
+- **Previous Year Questions (PYQ) Archive:** Filterable by degree, semester, subject, exam year, and exam type (`End-Sem`, `Mid-Sem`, `Supplementary`, `Internal`, `Practical`), separated clearly from simulated AI practice papers.
+- **Verified Learning Resources:** Curated videos, YouTube playlists (with embedded derivation), documentation, and reference books organized by subject.
+- **Context-Aware Gemini AI Study Suite:**
+  - **AI Academic Tutor:** Multi-turn chat retaining user and assistant history with degree, specialization, semester, and syllabus context.
+  - **AI Notes Summarizer:** Generates structured summaries, formulas/syntax highlights, revision takeaways, and flashcards from pasted notes or uploaded/stored PDFs (up to 20 MB).
+  - **AI Quiz Generator:** Interactive MCQs persisted in MongoDB with server-side scoring (`quizresults`).
+  - **AI Practice Question Paper Generator:** Exam-pattern practice papers with marking schemes, print, and download.
+  - **AI Study Planner:** Personalized 4-week study plans saved in MongoDB (`studyplans`) with weekly topic completion and duplicate-safe To-Do synchronization.
+  - **AI Career Guidance & Outreach Studio:** Skill-gap analysis, ATS cover letter, and outreach email drafting (`POST /api/career/guidance`, `POST /api/ai/generate-cover-letter`).
+- **Productivity & Progress Tracking:**
+  - **Focus Pomodoro Timer:** Wall-clock synchronized timer surviving tab switches and reloads, configurable intervals, optional browser notifications and Web Audio chimes, and deduplicated MongoDB session logging (`focussessions`).
+  - **To-Do Tracker:** User-isolated task management (`todos`) with priorities, categories, due dates, and pending/completed/overdue/upcoming filters.
+  - **Progress & Streak Dashboard:** Consolidated analytics (`/api/progress/overview`) calculating active/longest study streaks strictly from persisted study activity.
+- **Coding & Practice Arena + Career Roadmaps + Internship Hub:**
+  - **Coding Arena:** Monaco Editor, C/C++/Java/Python/JavaScript starter templates, hidden test-case protection, submission history (`codesubmissions`), AI Socratic mentor (`Explain` / `Hint` / `Optimize`), and isolated Piston sandbox integration (`503` service notice when external execution is unauthorized/unavailable).
+  - **Career Roadmaps & Internship Hub:** Degree-specific milestone tracking (`roadmapprogresses`), sample vs verified badges, bookmarks (`internshipbookmarks`), and a 5-stage Kanban application tracker (`Saved`, `Applied`, `Interview`, `Selected`, `Rejected`).
+
+### Admin Portal (`/admin/login`, `/admin/dashboard`)
+- **Live Analytics Overview:** Real MongoDB totals across students (active/suspended), degrees, specializations, subjects, PDF notes, PYQs, resources, coding problems, internships, roadmaps, and AI telemetry.
+- **Academic & Content Management:** Full CRUD with duplicate prevention (`409`) and linked-content deletion guards (`409`), plus PDF upload validation (`.pdf` MIME/extension + `%PDF-` magic bytes, up to 50 MB).
+- **Student Governance & Telemetry:** Paginated student directory with suspend/activate enforcement (`403` block on suspended accounts), persistent `adminauditlogs`, and `aiusagelogs` operational metrics.
+
+---
+
+## Technology Stack
+
+- **Frontend:** React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4, React Router v7, `@monaco-editor/react`, Lucide React, Motion
+- **Backend:** Node.js 20+ (tested on Node v22), Express 4.22, Multer 2.2 (PDF uploads), `jsonwebtoken` 9, `bcryptjs` 3
+- **Database:** MongoDB (Atlas or local v6+) with Mongoose 9
+- **AI SDK:** `@google/genai` (server-side only) with rate limiting, retries/fallback model handling, TTL caching, and prompt-injection delimiters
+- **Code Execution Integration:** External Piston v2 REST adapter (`emkc.org` or self-hosted Piston container; never executes untrusted student code on the Express server)
+
+---
+
+## System Architecture Summary
+
+```text
+Browser (React 19 + Vite SPA, Lazy Chunks)
+   │  HTTPS / JSON + Bearer JWT
+   ▼
+Express Server (server.ts)
+   ├── Static Frontend (dist/) & Uploaded PDFs (/uploads)
+   ├── Health & Readiness (/api/health, /healthz)
+   ├── Auth, RBAC, Validation & Rate Limiters
+   ├── Gemini AI Service (src/services/geminiService.ts) ──► Google Gemini API
+   ├── Piston Execution Adapter (/api/code/*) ───────────────► External/Self-Hosted Piston
+   └── Mongoose ODM (src/models/schemas.ts) ─────────────────► MongoDB (22 Collections)
+```
+
+For full architectural details, see [ARCHITECTURE.md](./ARCHITECTURE.md).
+
+---
+
+## Local Installation & Setup
 
 ### Prerequisites
-- Node.js 20+ (tested on Node v22)
-- MongoDB instance (local or MongoDB Atlas)
-- Google Gemini API key
+- Node.js 20+ (recommended Node 22 LTS)
+- npm 10+
+- MongoDB connection string (MongoDB Atlas M0 free tier or local MongoDB 6+)
+- Google Gemini API key (optional for non-AI modules; required for AI features)
 
-### Setup
-
+### Setup Steps
 1. Clone the repository and install dependencies:
    ```bash
    git clone https://github.com/rajat318/smart-study-buddy.git
    cd smart-study-buddy
    npm install
    ```
-
-2. Create a `.env.local` file in the project root (based on `.env.example`) and configure the required environment variables (see below). Never commit `.env` or `.env.local`.
-
-3. Run in development mode (Express + Vite middleware on port 3000):
+2. Create `.env.local` from `.env.example`:
    ```bash
-   npm run dev
+   cp .env.example .env.local
    ```
-
-4. Build and start in production mode:
+3. Set required environment variables in `.env.local` (`MONGODB_URI`, `JWT_SECRET`, and optionally `GEMINI_API_KEY`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`).
+4. (Optional) Seed sample catalog data cleanly using the standalone idempotent script:
    ```bash
-   npm run lint
-   npm run build
-   npm start
+   npm run seed
    ```
 
 ---
 
 ## Environment Variables
 
-Configure these variables in `.env.local` (never commit secret values):
+Configure these keys in `.env.local` (development) or your hosting provider's secret settings (production). **Never commit real credentials.**
 
-| Variable | Description |
-|---|---|
-| `GEMINI_API_KEY` | Server-side Google Gemini API key |
-| `GEMINI_MODEL` | Primary Gemini Flash model ID (e.g., `gemini-3.5-flash-lite`) |
-| `GEMINI_FALLBACK_MODEL` | Fallback Gemini Flash model ID used on transient overload errors |
-| `MONGODB_URI` | MongoDB connection string |
-| `JWT_SECRET` | Cryptographically random secret used to sign and verify JWT tokens |
-| `PISTON_API_URL` | Piston execution API base URL (optional; defaults to `https://emkc.org/api/v2/piston`) |
-| `PISTON_API_KEY` | Optional authorization token for whitelisted or self-hosted Piston execution endpoints |
-| `ALLOWED_ORIGINS` | Comma-separated allowed CORS origins for deployed frontends (same-host allowed automatically) |
-| `APP_URL` | Application base URL (optional) |
-| `PORT` | Server HTTP port (defaults to `3000`) |
+| Variable | Required | Description |
+|---|---|---|
+| `MONGODB_URI` | Yes (prod) | MongoDB / Atlas connection string |
+| `JWT_SECRET` | Yes | Random secret (`>= 32` bytes) for signing and verifying JWTs |
+| `PORT` | No | HTTP port injected by hosting provider (default: `3000`) |
+| `NODE_ENV` | Recommended | Set to `production` when running built `dist/` artifacts |
+| `TRUST_PROXY` | Recommended (prod) | Set to `true` behind HTTPS load balancers (Render/Railway/Nginx) |
+| `APP_URL` | Optional | Public HTTPS URL of the app (included in CORS allowlist) |
+| `ALLOWED_ORIGINS` | Optional | Comma-separated additional allowed browser origins |
+| `UPLOADS_DIR` | Optional | Directory for PDF/PYQ storage (default: `./uploads`; mount persistent volume path in prod) |
+| `ADMIN_EMAIL` | Prod initial setup | Email used to bootstrap initial production admin if none exists in DB |
+| `ADMIN_NAME` | Optional | Display name for bootstrapped admin account |
+| `ADMIN_PASSWORD` | Prod initial setup | Strong initial admin password (`>= 12` chars; never a default password) |
+| `GEMINI_API_KEY` | For AI features | Server-side Google Gemini API key |
+| `GEMINI_MODEL` | Optional | Primary Gemini Flash model ID (default: `gemini-3.5-flash-lite`) |
+| `GEMINI_FALLBACK_MODEL` | Optional | Fallback Gemini Flash model ID (default: `gemini-3.6-flash`) |
+| `GEMINI_TIMEOUT_MS` | Optional | Gemini request timeout in ms (minimum `3000`, default `25000`) |
+| `GEMINI_MAX_RETRIES` | Optional | Retry attempts on transient Gemini failures (`0–4`, default `2`) |
+| `PISTON_API_URL` | Optional | Piston v2 base URL (default: `https://emkc.org/api/v2/piston`) |
+| `PISTON_API_KEY` | Optional | Authorization bearer token for whitelisted/private Piston API |
+| `PISTON_TIMEOUT_MS` | Optional | Remote code execution timeout in ms (default `10000`) |
 
 ---
 
-## Development Status
+## Development, Build & Production Commands
 
-- **Phase 4 (Auth & Security):** Completed — bcryptjs password hashing, JWT RBAC, dynamic academic profile initialization.
-- **Phase 5 (MongoDB Persistence):** Completed — unified canonical Mongoose collections with user ownership isolation.
-- **Phase 6 (Notes, PYQs & Learning Resources):** Completed — Admin PDF/PYQ uploads, student viewers/filters, resource validation.
-- **Phase 7 (Gemini AI Integration & Optimization):** Implemented — centralized rate-limiting, timeouts, retry/backoff, prompt-injection boundary guards, structured validation, and PDF summarization. TypeScript checks (`npm run lint`) and production bundling (`npm run build`) pass.
-- **Phase 8 (Admin Panel & Centralized Management):** Completed — live MongoDB analytics dashboard, academic/roadmap/content CRUD with duplicate & linked-deletion guards, student suspend/activate enforcement, persistent audit logs, AI operational monitoring, and live student dashboard synchronization.
-- **Phase 9 (Coding Arena & Internship Hub Improvements):** Completed — hidden test case protection, coding progress dashboard & submission history, Piston execution validation/isolation with graceful `503` service notice, internship work-mode/paid/bookmark filters, 5-stage Kanban tracker (`Saved`, `Applied`, `Interview`, `Selected`, `Rejected`), sample vs verified labeling, Career Roadmap integration across all degrees, and Admin test-case & internship management.
-- **Phase 10 (Student Productivity Tools & Progress Tracking):** Completed — wall-clock Pomodoro persistence & deduplicated `focussessions`, To-Do editing & overdue/upcoming filters, Study Plan progress tracking & duplicate-safe To-Do sync, and consolidated MongoDB Progress & Genuine Streak overview.
-- **Phase 11 (Final Audit, Performance & Readiness):** Completed — strict CORS/security headers, HTTP-boundary NoSQL operator stripping, auth rate limiting, safe `npm audit fix`, bundle splitting/lazy loading (`~285 kB` main chunk), Chromium CDP responsive checks, full regression pass, and [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md).
+```bash
+# Start full-stack development server (Express + Vite HMR on port 3000)
+npm run dev
+
+# Type-check all TypeScript sources
+npm run lint
+
+# Build production frontend bundle (dist/) and bundled server (dist/server.cjs)
+npm run build
+
+# Start production server (set NODE_ENV=production on Windows or Unix)
+npm start
+
+# Clean build artifacts
+npm run clean
+```
+
+For platform-specific hosting instructions (Render, Railway, Docker, MongoDB Atlas, persistent disk configuration), see [DEPLOYMENT.md](./DEPLOYMENT.md).
+
+---
+
+## Known Limitations
+
+1. **Coding Arena Live Code Execution:** Public `emkc.org/api/v2/piston/execute` requires whitelist authorization (`HTTP 401` since Feb 2026). Without configuring an authorized `PISTON_API_KEY` or self-hosted Linux Piston container via `PISTON_API_URL`, Coding Arena execution calls return `503` and display an explicit unavailable notice (no code runs locally on Express, and no outputs are fabricated).
+2. **Ephemeral Hosting Disks & Uploaded PDFs:** Uploaded PDF notes and PYQs are written to `UPLOADS_DIR` (`./uploads` by default). On free/ephemeral PaaS containers without an attached persistent volume, locally uploaded files do not survive container redeploys unless mounted via `UPLOADS_DIR` or stored in external object storage.
+3. **Monaco Bundled Copy of DOMPurify:** Production `npm audit --omit=dev` reports **0 vulnerabilities** after updating `express@^4.22.3` and overriding `dompurify` (`^3.5.1`). Note that `monaco-editor@0.58.0` also ships an internal copy in `esm/vs/base/browser/dompurify/dompurify.js`; Monaco is used strictly as a code editor and does not expose untrusted HTML `SAFE_FOR_TEMPLATES` reparsing.
+
+---
+
+## Project Documentation Index
+
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — System design, request lifecycle, security controls, AI & storage flows
+- [API_DOCUMENTATION.md](./API_DOCUMENTATION.md) — Complete REST endpoint catalog, auth headers, and status codes
+- [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) — MongoDB collections, Mongoose schemas, unique indexes, and relationships
+- [DEPLOYMENT.md](./DEPLOYMENT.md) — Hosting evaluation, Atlas setup, persistent storage strategy, and Docker/Render guides
+- [TESTING.md](./TESTING.md) — Automated verification suites, browser CDP checks, and interactive checklists
+- [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md) — Deployment readiness verdict, audit summary, and remaining blockers
+
+---
+
+## Project Status
+
+**Phases 1–12 Completed** — Production-hardened, type-checked, built, documented, and verified (`CONDITIONAL / STAGING-READY`: application and MongoDB workflows are deployment-ready; Coding Arena live code grading requires an external/self-hosted Piston endpoint, and persistent PDF uploads require a persistent disk volume or object storage if deploying beyond bundled sample PDFs).

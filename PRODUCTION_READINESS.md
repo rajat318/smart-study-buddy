@@ -2,120 +2,63 @@
 
 **Assessment Date:** December 9, 2026  
 **Repository:** `https://github.com/rajat318/smart-study-buddy.git`  
-**Audit Scope:** Phases 4–11 end-to-end architecture, security, MongoDB persistence, AI reliability, execution isolation, bundle performance, and responsive Chrome CDP verification.
+**Audit Scope:** Phases 4–12 end-to-end architecture, dependency & security audit, MongoDB integrity, deployment configuration, persistent storage evaluation, live Gemini AI verification, and production-mode Chromium CDP verification.
 
 ---
 
 ## Overall Readiness Verdict
 
-**Status: CONDITIONAL / STAGING-READY WITH ONE EXTERNAL SERVICE BLOCKER (HIGH)**
+**Status: CONDITIONAL / DEPLOYMENT-READY CORE WITH TWO INFRASTRUCTURE CONFIGURATION REQUIREMENTS**
 
-All core academic, authentication, admin management, productivity, security, MongoDB durability, Gemini AI (`chat-tutor`), and responsive UI checks pass against compiled production builds (`dist/` & `dist/server.cjs`). However, **live remote code execution in the Coding Arena cannot execute student submissions out of the box** without configuring a whitelisted Piston key or self-hosted Piston container because `https://emkc.org/api/v2/piston/execute` is whitelist-gated (`HTTP 401`). All security, database, build, and regression checks pass; production deployment requires provisioning the external execution sandbox (`PISTON_API_URL` / `PISTON_API_KEY`) if live code grading is expected on launch, plus configuring `ALLOWED_ORIGINS` for cross-origin frontends.
+- **Deployment-Ready Now:** Authentication (`bcryptjs` 12 rounds + fail-closed `JWT_SECRET` + production no-default-admin bootstrap), Student & Admin RBAC, Multi-Degree Curriculum, PDF Notes & PYQs, Learning Resources, all 8 Gemini AI features, Pomodoro/To-Do/Study Planner/Progress & Streak, Career Roadmaps, Internship Hub, production SPA refresh & JSON `404` API handling, `/api/health` & `/healthz`, graceful `SIGTERM`/`SIGINT` shutdown, strict CORS/HSTS/NoSQL sanitization, bundle lazy-loading (`285.39 kB` entry), and `0` vulnerabilities in `npm audit --omit=dev`.
+- **Requires Hosting Configuration on Deploy:**
+  1. **Coding Arena Live Execution (High External Blocker):** Public `https://emkc.org/api/v2/piston/execute` is whitelist-gated (`HTTP 401` since Feb 2026). Live grading requires setting `PISTON_API_KEY` or hosting a Piston Docker container on Linux (`PISTON_API_URL`). Until configured, the server returns `503` and the UI displays a clear availability notice without running untrusted code on Express or fabricating outputs.
+  2. **Persistent PDF Uploads Across Cloud Redeploys:** Locally uploaded PDF Notes/PYQs require mounting a persistent disk/volume at `UPLOADS_DIR` (or adapting Multer to S3/Cloudflare R2). Container-local `./uploads` is ephemeral on stateless free PaaS containers.
 
 ---
 
-## Module-Wise Implementation & Verification Status
+## Module-Wise Verification Status (Phase 12 Production Run)
 
-| Module | Implementation Status | Runtime Verification Status | Notes |
+| Module | Build & API Status | Runtime Verification (Phase 12) | Deployment Status |
 |---|---|---|---|
-| **Landing & Navigation** | Complete | Verified in Chromium CDP (`360px`–`1920px`) | Zero horizontal overflow (`<= 2px`), dark/light theme toggle verified |
-| **Student Auth & Profile** | Complete | Verified via API & Chromium CDP UI | `bcryptjs` hashing (`12` rounds), JWT (`7d`), zero plaintext passwords remaining in `platformusers` |
-| **Admin Portal & RBAC** | Complete | Verified via `verify_phase8.mjs` | `401`/`403` guards, duplicate/linked-deletion protection (`409`), audit logs, student suspend/activate |
-| **Curriculum, Degrees & Semesters** | Complete | Verified via `verify_phase8.mjs` & DB audit | Synchronized with MongoDB (`degrees`, `subjects`, `semesterconfigs` — `32` seeded configs) |
-| **PDF Notes Hub & PYQ Archive** | Complete | Verified in Phase 6/8 & lazy chunk smoke render | `%PDF-` magic-header validation, `safeResolveUploadPath` traversal protection, distinct PYQ vs AI Practice labeling |
-| **Learning Resources** | Complete | Verified in Phase 6/8 & Chrome route render | Admin CRUD, URL validation, YouTube embed derivation |
-| **Gemini AI Features** | Complete | Live `chat-tutor` verified (`200 OK`); Phase 7 mocked suite previously verified | `GEMINI_API_KEY` server-side only; `AiUsageLog` telemetry active; other 6 AI endpoints not individually re-invoked in Phase 11 to conserve quota |
-| **Coding Arena** | Complete | Verified via `verify_phase9.mjs` (local Piston-protocol responder) & live `emkc.org` `503` check | Monaco Editor lazy-loaded (`55.5 kB` Arena + `14.9 kB` wrapper chunk); hidden test cases stripped (`hiddenTestCount` only) |
-| **Internship Hub & Roadmaps** | Complete | Verified via `verify_phase9.mjs` & Chrome route render | Bookmarks, 5-stage Kanban (`Saved`, `Applied`, `Interview`, `Selected`, `Rejected`), sample vs verified badges, expired warnings |
-| **Pomodoro, To-Do & Study Planner** | Complete | Verified via `verify_phase10.mjs` & Chrome CDP reload test | Wall-clock timer survives reload; deduplicated `focussessions`; duplicate-safe Plan → To-Do sync |
-| **Progress Dashboard & Streak** | Complete | Verified via `verify_phase10.mjs` | Timezone-clamped streak (`currentStreak`, `longestStreak`, missed-day reset verified) |
+| **Landing, Theme & Mobile Nav** | Complete | Chrome CDP (`360px`–`1920px`, mobile drawer `0px` overflow) | **Deployment-Ready** |
+| **Student Auth, RBAC & Profile** | Complete | Registration, fail-closed `503` without DB in prod, `401`/`403` guards | **Deployment-Ready** |
+| **Admin Portal & Tables** | Complete | Chrome CDP Dashboard & `Student Directory` table (`1920px` + `360px`), Phase 8 CRUD/audit | **Deployment-Ready** |
+| **Curriculum & Semesters** | Complete | MongoDB `degrees`, `subjects`, `semesterconfigs` (`32` configs synced cleanly) | **Deployment-Ready** |
+| **PDF Notes Hub & PYQ Archive** | Complete | Admin upload (`201`), non-PDF rejection (`400`), search/filter, download (`%PDF-`), Chrome viewer modal | **Deployment-Ready (needs `UPLOADS_DIR` volume for durable cloud uploads)** |
+| **Learning Resources & Roadmaps** | Complete | Verified APIs & UI routes | **Deployment-Ready** |
+| **Gemini AI Suite (All 8 Endpoints)** | Complete | All 8 endpoints returned live `HTTP 200` against `gemini-3.5-flash-lite` | **Deployment-Ready (requires `GEMINI_API_KEY`)** |
+| **Pomodoro, To-Do & Study Planner** | Complete | Duplicate session guard (`201` -> `200 dup`), To-Do CRUD, Pomodoro reload restore, Notification/Audio API checks | **Deployment-Ready** |
+| **Progress & Streak Analytics** | Complete | Timezone-aware streak calculation & MongoDB aggregation verified | **Deployment-Ready** |
+| **Internship Hub** | Complete | Bookmark, filter & 5-stage Kanban persistence verified | **Deployment-Ready** |
+| **Coding & Practice Arena** | Complete | UI, Monaco, AI Mentor (`200 OK`), hidden test protection & honest `503` fallback verified | **Conditional (live execution needs `PISTON_API_URL` / `PISTON_API_KEY`)** |
 
 ---
 
-## Passed & Failed Checks Summary (Phase 11 Run)
+## Resolved Phase 11 & Phase 12 Findings
 
-### Passed Checks
-- `npm run lint` (`tsc --noEmit`): **0 errors**.
-- `npm run build` (`vite v6.4.6` + `esbuild`): **Succeeded**; main entry chunk reduced from `897.65 kB` to **`285.39 kB`** (`90.62 kB` gzip) with lazy loading and zero chunk-size warnings.
-- `npm audit fix` (semver-safe, no `--force`): Resolved **8** vulnerabilities including **Critical** `proxy-addr` IP spoofing, `body-parser`, `mongoose`, `multer`, `react-router`, `vite`, `ws`, and `source-map-js`.
-- `verify_phase11_security_ai.mjs`:
-  - `x-powered-by` disabled; `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, and `Referrer-Policy` headers verified.
-  - Strict CORS origin policy verified (`https://untrusted-attacker.example.org` denied ACAO header; same-host origin allowed).
-  - NoSQL injection (`{ email: { $ne: "" } }`) blocked (`400`), invalid JWT rejected (`401`), upload path traversal (`..%2F..%2F.env.local`) blocked.
-  - Real Gemini `POST /api/ai/chat-tutor` returned HTTP `200` with non-empty academic text.
-  - MongoDB integrity verified: `0` plaintext user passwords remaining in `platformusers`; `32` seeded `semesterconfigs` active.
-- `verify_browser_cdp.mjs` (Isolated Chromium headless CDP, clean temp user-data-dir):
-  - Landing page and Student Dashboard verified at `360px`, `390px`, `768px`, `1366px`, and `1920px` (`<= 2px` horizontal overflow).
-  - Navbar top alignment verified (`top <= 4px`).
-  - Light/Dark mode toggle verified on `<html>`.
-  - Pomodoro live countdown + browser page reload restoration verified.
-  - All lazy-loaded dashboard routes rendered cleanly with `0` uncaught JS exceptions.
-- `verify_phase8.mjs`: **Passed all checks** (Admin auth/audit, 401/403 RBAC, analytics & AI telemetry shapes, academic CRUD & deletion protection, student suspend/activate, server restart durability).
-- `verify_phase9.mjs`: **Passed all checks** (real `emkc.org` `401` → `503 Service Unavailable`, isolated Piston-protocol execution verdicts/TLE/compile errors, hidden test case stripping, internship filters, bookmarks, 5-stage Kanban & cross-user isolation).
-- `verify_phase10.mjs`: **Passed all checks** (Pomodoro session deduplication & stats, To-Do CRUD & filters, study plan sync deduplication, streak continuity/missed-day reset, server restart durability).
-- `scan_secrets.mjs`: **0 exposed secrets** across workspace and Git history.
-
-### Non-Passing / Blocked Upstream Dependencies
-- **Public Piston Execution (`emkc.org/api/v2/piston/execute`):** Returns `HTTP 401` (whitelist-only policy since `2026-02-15`). Direct execution on `emkc.org` fails unless `PISTON_API_KEY` or self-hosted `PISTON_API_URL` is configured. Note: Execution behavior (`Accepted`, `Wrong Answer`, `Compilation Error`, `Time Limit Exceeded`) was verified against a local HTTP Piston-protocol test responder, not a live container sandbox.
-- **`npm audit --omit=dev` Remaining Upstream Advisories:** 4 transitive advisories remain (`dompurify <=3.4.18` under `monaco-editor`, and `qs 2.2.5–6.16.0` under `express` v4). Upgrading either requires breaking major versions (`express` 5 / upstream `monaco-editor`); neither vulnerable helper pattern (`SAFE_FOR_TEMPLATES` DOMPurify reparsing or `qs.stringify(..., { arrayFormat: 'comma' })`) is invoked by application code.
+1. **Production Dependency Advisories (`npm audit --omit=dev`):**
+   - Updated `express` (`4.22.2` -> `4.22.3`, updating `qs` to `6.16.2`) and added package `overrides` for `dompurify` (`^3.5.1`).
+   - `npm audit --omit=dev` now exits `0` with **0 vulnerabilities** (no `--force`, no breaking major upgrades). Note transparency: `monaco-editor@0.58.0` also bundles an internal copy at `esm/vs/base/browser/dompurify/dompurify.js` (`3.4.17`), though Monaco is used strictly as a code editor without exposing `SAFE_FOR_TEMPLATES` untrusted HTML template reparsing.
+2. **Mongoose 9 Deprecation Warnings:** Replaced all 14 `{ new: true }` option sites in [server.ts](./server.ts) with `{ returnDocument: 'after' }`; `0` Mongoose warnings emitted at runtime.
+3. **Production Deployment Hardening in [server.ts](./server.ts):**
+   - Added `GET /api/health` and `GET /healthz`.
+   - Added graceful shutdown (`SIGTERM`/`SIGINT` closing HTTP server cleanly and disconnecting Mongoose).
+   - Added `trust proxy` and HTTPS-proxy `Strict-Transport-Security` header support.
+   - Blocked hardcoded demo credential seeding and fallback auth in `NODE_ENV=production`; added env-based initial production admin creation (`ADMIN_EMAIL` + min 12-char `ADMIN_PASSWORD`).
+   - Added `UPLOADS_DIR` support in `server.ts` and `safeResolveUploadPath()`, plus non-destructive sync of missing bundled `seed-*.pdf` files into custom upload volumes.
+   - Added `app.all('/api/*', 404 JSON)` guard before React Router SPA fallback (`* -> dist/index.html`).
+4. **Deployment Files Created:** [.env.example](./.env.example), [Dockerfile](./Dockerfile), [.dockerignore](./.dockerignore), and [render.yaml](./render.yaml).
+5. **Documentation Completed:** [README.md](./README.md), [ARCHITECTURE.md](./ARCHITECTURE.md), [API_DOCUMENTATION.md](./API_DOCUMENTATION.md), [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md), [DEPLOYMENT.md](./DEPLOYMENT.md), and [TESTING.md](./TESTING.md).
 
 ---
 
-## Security Audit Findings & Resolutions
+## Remaining Limitations & Deployment Prerequisites
 
-1. **Wildcard CORS (`app.use(cors())`) — RESOLVED:** Replaced with an origin delegate permitting same-host requests, `ALLOWED_ORIGINS` / `APP_URL`, and localhost dev origins while withholding ACAO headers from arbitrary cross-origin callers.
-2. **Missing Security Headers — RESOLVED:** Disabled `x-powered-by` and added `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, and `Referrer-Policy: strict-origin-when-cross-origin`.
-3. **Missing Brute-Force Rate Limiting on Auth Routes — RESOLVED:** Added `authRateLimiter` (`40 requests / 5 minutes` per IP) to `/api/auth/register`, `/api/auth/login`, and `/api/auth/admin/login`.
-4. **NoSQL Operator Injection Surface — RESOLVED:** Added `stripNoSqlOperators` Express ingress middleware recursively stripping `$`-prefixed and dotted keys from `req.body` and rejecting object-valued `req.query` operator parameters at the HTTP boundary (verified via `{ email: { $ne: "" } }` returning `400`).
-5. **Legacy Plaintext Password Record in MongoDB (`u-student-1`) — RESOLVED:** Added non-destructive startup hash upgrade inside `seedMongoDatabase()` (`platformusers` now has `0` plaintext passwords at rest).
-6. **Production Dependency Vulnerabilities — MITIGATED:** Ran semver-safe `npm audit fix` eliminating the `proxy-addr` Critical advisory and 7 High advisories (`body-parser`, `mongoose`, `multer`, `react-router`, `vite`, `ws`, `source-map-js`).
-
----
-
-## Resolved Bugs (Phase 11)
-
-1. Fixed legacy `semesterconfigs` startup blocker where a document without `recordType` had `semesterId: null` under an existing unique `semesterId_1` index, AND resolved the MongoDB `$set` / `$setOnInsert` path conflict on `semesterId` (`32` default semester configs now seed cleanly).
-2. Added fail-closed `503` guard on `/api/auth/login` and `/api/auth/admin/login` when `MONGODB_URI` is configured but MongoDB is unreachable, plus `status === 'suspended'` check on local fallback mode.
-3. Improved `attachDynamicCountsToSubjects()` to match specialization-suffixed `pdfnotes` IDs (`bt-101-aiml` → `bt-101`) cleanly without mutating uploaded records.
-4. Added final JSON error handler middleware so unhandled synchronous/passed Express errors return sanitized JSON without leaking stack traces.
-
----
-
-## Remaining Blockers & Severity Classification
-
-| Severity | Item | Impact & Mitigation Path |
+| Severity | Item | Impact & Action Required |
 |---|---|---|
-| **High** | **Piston Code Execution Whitelist (`HTTP 401`)** | Public `emkc.org /execute` is whitelist-only. Deploy a self-hosted Piston container (`ghcr.io/engineer-man/piston` on Linux with isolate/cgroups) or obtain an authorized endpoint and set `PISTON_API_URL` (+ `PISTON_API_KEY`). Self-hosted Judge0 is an alternative if adapting the `/execute` adapter in `server.ts`. |
-| **Low** | **Transitive Upstream Advisories (`dompurify` in `monaco-editor`, `qs` in `express` 4)** | Reported by `npm audit --omit=dev` (1 High `dompurify`, 3 Moderate `qs`). Mitigated by not exposing unsafe HTML parsing or `qs.stringify` comma format; monitor upstream releases for patch bumps. |
-| **Low** | **Deprecated Mongoose `new: true` Option Warnings** | Informational console warnings in Mongoose 9 during `findOneAndUpdate`. Does not affect correctness; can be switched to `returnDocument: 'after'` in routine maintenance. |
+| **High** | **External Piston Code Execution (`HTTP 401`)** | Public `emkc.org /execute` is whitelist-only. Configure an authorized `PISTON_API_KEY` or host `ghcr.io/engineer-man/piston` on a Linux host with cgroups via `PISTON_API_URL`. |
+| **Medium** | **Ephemeral Disk on Free PaaS Hosts** | Free Render/Railway containers wipe local `./uploads` on redeploy. Mount a persistent disk via `UPLOADS_DIR` (or integrate S3/R2 object storage) if faculty-uploaded PDFs must persist across container rebuilds. |
+| **Low** | **Hosting Provider Cold Starts & Quotas** | Free-tier web services sleep after inactivity; Atlas M0 has `512 MB` storage; Gemini Free Tier is subject to RPM/RPD quotas. |
 
----
-
-## External Service Requirements
-
-| Service | Purpose | Env Variable(s) | Required? |
-|---|---|---|---|
-| **MongoDB (v6+ / Atlas)** | All persistent collections (`platformusers`, curriculum, productivity, admin audit/AI logs) | `MONGODB_URI` | Yes (mandatory) |
-| **Google Gemini API** | AI Tutor, Quiz, Notes Summarizer, Question Paper, Study Planner, Career Guidance, Code Mentor | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL` | Yes for AI features |
-| **Piston Execution Sandbox** | Isolated student code compilation & execution (`python`, `javascript`, `cpp`, `c`, `java`) | `PISTON_API_URL`, `PISTON_API_KEY` | Required for live Coding Arena execution |
-| **JWT Signing Secret** | Stateless RBAC authentication tokens | `JWT_SECRET` | Yes (mandatory; server fails closed if unset) |
-
----
-
-## Deployment Prerequisites
-
-1. Provision MongoDB and set `MONGODB_URI`.
-2. Generate a strong random `JWT_SECRET` (at least 32 random bytes).
-3. Configure `GEMINI_API_KEY` and verify `GEMINI_MODEL` (`gemini-3.5-flash-lite` or available Flash model).
-4. Configure `ALLOWED_ORIGINS` (comma-separated HTTPS frontend origins) and `APP_URL`.
-5. Provision an authorized/self-hosted Piston instance (`PISTON_API_URL`, optional `PISTON_API_KEY`) for Coding Arena live execution, or keep Coding Arena clearly displaying `Sandbox Unavailable` if disabled.
-6. Run `npm ci && npm run lint && npm run build && npm start` behind TLS (HTTPS) reverse proxy.
-
----
-
-## Manual Browser Testing Checklist (Interactive User Spot-Check)
-
-- [ ] Upload a real PDF in `/admin/dashboard` -> **PDF Notes** and **PYQ Papers**, then open, preview, and download it as a student in **Notes Hub** and **Previous Year Papers**.
-- [ ] Trigger Web `Notification` permission and listen to Web Audio completion chime on **Focus Pomodoro** timer end.
-- [ ] Run a live **AI Quiz**, **AI Notes Summarizer (with PDF)**, **AI Study Planner**, and **AI Career Guidance** round-trip and confirm telemetry updates in Admin **AI Monitoring**.
-- [ ] Test Mobile drawer menu slide-out and Admin Portal tables in a physical/desktop browser at `360px` and `1920px`.
+For step-by-step cloud setup, see [DEPLOYMENT.md](./DEPLOYMENT.md).
