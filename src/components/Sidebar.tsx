@@ -68,8 +68,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navItems = [
     { id: 'curriculum', label: `${selectedDegree.shortName} Curriculum`, icon: BookOpen, badge: `Sem 1-${selectedDegree.totalSemesters}` },
     { id: 'progress', label: 'Progress & Streak', icon: TrendingUp, badge: 'Stats' },
-    { id: 'coding-arena', label: 'Coding & Practice Arena', icon: Terminal, badge: 'Sandbox' },
-    { id: 'internship-hub', label: 'Internships & Career Hub', icon: Briefcase, badge: 'Verified' },
+    { id: 'coding-arena', label: 'Coding & Practice Arena', icon: Terminal, badge: 'Practice' },
+    { id: 'internship-hub', label: 'Internship & Career Guidance', icon: Briefcase, badge: 'Guide' },
     { id: 'ai-quiz', label: 'Adaptive AI Quiz Engine', icon: Sparkles, badge: 'MCQs' },
     { id: 'notes-hub', label: 'Notes & PDF Hub', icon: FileText, badge: 'PDFs' },
     { id: 'pyq-hub', label: 'Previous Year Papers', icon: FileArchive, badge: 'PYQs' },

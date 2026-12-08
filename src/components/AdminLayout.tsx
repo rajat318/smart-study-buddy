@@ -151,7 +151,7 @@ export const AdminLayout: React.FC = () => {
         { id: 'notes', label: 'PDF Notes', icon: <FileText className="w-4 h-4" /> },
         { id: 'pyqs', label: 'PYQ Papers', icon: <ScrollText className="w-4 h-4" /> },
         { id: 'resources', label: 'Resources', icon: <Video className="w-4 h-4" /> },
-        { id: 'coding-internships', label: 'Coding & Internships', icon: <Code2 className="w-4 h-4" /> },
+        { id: 'coding-internships', label: 'Coding Problems', icon: <Code2 className="w-4 h-4" /> },
       ],
     },
     {
@@ -210,12 +210,6 @@ export const AdminLayout: React.FC = () => {
       value: analytics?.problems ?? 0,
       hint: 'Coding Arena bank',
       color: 'text-pink-600 dark:text-pink-400',
-    },
-    {
-      label: 'Internships',
-      value: analytics?.internships ?? 0,
-      hint: 'Verified postings',
-      color: 'text-teal-600 dark:text-teal-400',
     },
   ];
 

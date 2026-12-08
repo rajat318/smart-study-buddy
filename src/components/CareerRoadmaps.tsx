@@ -11,7 +11,7 @@ import {
   Sparkles,
   Terminal
 } from 'lucide-react';
-import { CareerRoadmap, Degree, InternshipOpportunity, Problem, Resource } from '../types';
+import { CareerRoadmap, Degree, Problem, Resource } from '../types';
 
 interface CareerRoadmapsProps {
   roadmaps: CareerRoadmap[];
@@ -29,7 +29,6 @@ export const CareerRoadmaps: React.FC<CareerRoadmapsProps> = ({
   const [selectedRoadmapId, setSelectedRoadmapId] = useState<string>(roadmaps[0]?.id || 'road-fullstack');
   const [completedMilestones, setCompletedMilestones] = useState<Record<string, boolean>>({});
   const [problems, setProblems] = useState<Problem[]>([]);
-  const [internships, setInternships] = useState<InternshipOpportunity[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
 
   useEffect(() => {
@@ -72,12 +71,10 @@ export const CareerRoadmaps: React.FC<CareerRoadmapsProps> = ({
     const degId = selectedDegree?.id || 'all';
     Promise.all([
       fetch('/api/coding/problems').then((r) => (r.ok ? r.json() : { problems: [] })),
-      fetch(`/api/internships?degree=${degId}`).then((r) => (r.ok ? r.json() : { internships: [] })),
       fetch(`/api/resources?degree=${degId}`).then((r) => (r.ok ? r.json() : { resources: [] }))
     ])
-      .then(([pData, iData, rData]) => {
+      .then(([pData, rData]) => {
         if (Array.isArray(pData?.problems)) setProblems(pData.problems);
-        if (Array.isArray(iData?.internships)) setInternships(iData.internships);
         if (Array.isArray(rData?.resources)) setResources(rData.resources);
       })
       .catch(() => {});
@@ -135,16 +132,6 @@ export const CareerRoadmaps: React.FC<CareerRoadmapsProps> = ({
     return (scored.length > 0 ? scored : problems).slice(0, 3);
   }, [problems, activeRoadmap, isTechDegree, degreeId]);
 
-  const matchedInternships = useMemo(() => {
-    if (!activeRoadmap) return [];
-    const skillTerms = activeRoadmap.keySkills.map((s) => s.toLowerCase());
-    const matching = internships.filter((item) => {
-      const hay = `${item.title} ${item.description} ${(item.tags || []).join(' ')}`.toLowerCase();
-      return item.degreeCategory === degreeId || skillTerms.some((t) => hay.includes(t.split(' ')[0]));
-    });
-    return (matching.length > 0 ? matching : internships).slice(0, 3);
-  }, [internships, activeRoadmap, degreeId]);
-
   const matchedResources = useMemo(() => {
     return resources.slice(0, 3);
   }, [resources]);
@@ -165,7 +152,7 @@ export const CareerRoadmaps: React.FC<CareerRoadmapsProps> = ({
             <span>{selectedDegree?.shortName || 'Academic'} Career Pathways & Roadmaps</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Structured career roadmaps connected to skills, learning resources, internship opportunities, and coding practice.
+            Structured career roadmaps connected to skills, learning resources, internship preparation guidance, and coding practice.
           </p>
         </div>
         {totalMilestones > 0 && (
@@ -378,38 +365,33 @@ export const CareerRoadmaps: React.FC<CareerRoadmapsProps> = ({
               </div>
             </div>
 
-            {/* Suitable Internships */}
+            {/* Internship & Career Guidance */}
             <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-3">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                   <Briefcase className="w-3.5 h-3.5 text-amber-600" />
-                  Suitable Internships
+                  Internship Preparation
                 </h4>
                 {onNavigateTab && (
                   <button
                     onClick={() => onNavigateTab('internship-hub')}
                     className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
                   >
-                    Hub →
+                    Guidance →
                   </button>
                 )}
               </div>
               <div className="space-y-2">
-                {matchedInternships.length === 0 ? (
-                  <p className="text-xs text-slate-500">Explore Internship Hub for verified & sample openings.</p>
-                ) : (
-                  matchedInternships.map((item) => (
-                    <button
-                      key={item.id}
-                      onClick={() => onNavigateTab?.('internship-hub')}
-                      className="w-full text-left p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-amber-400 text-xs"
-                    >
-                      <div className="font-bold text-slate-800 dark:text-slate-100 truncate">{item.title}</div>
-                      <div className="text-[10px] text-slate-500 truncate">
-                        {item.company} • {item.stipend}
-                      </div>
-                    </button>
-                  ))
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Align your milestones for {activeRoadmap?.role || 'this track'} with degree-specific portfolio checklists, resume structure, and interview prep.
+                </p>
+                {onNavigateTab && (
+                  <button
+                    onClick={() => onNavigateTab('internship-hub')}
+                    className="w-full text-left p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 text-xs font-bold text-indigo-700 dark:text-indigo-300"
+                  >
+                    Open Internship & Career Guidance →
+                  </button>
                 )}
               </div>
             </div>

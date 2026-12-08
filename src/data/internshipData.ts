@@ -266,108 +266,319 @@ export const INITIAL_USER_APPLICATIONS: UserApplication[] = [
   }
 ];
 
+export interface DegreePreparationGuide {
+  id: 'btech' | 'bca' | 'law' | 'multimedia';
+  label: string;
+  tagline: string;
+  targetRoles: string[];
+  technicalSkills: string[];
+  softSkills: string[];
+  projectRecommendations: { title: string; focus: string }[];
+  portfolioChecklist: string[];
+  resumeGuidance: string[];
+  interviewPreparation: string[];
+  searchStrategies: string[];
+  communicationTips: string[];
+}
+
+export const INTERNSHIP_SCAM_AWARENESS: string[] = [
+  'Never pay registration, training, laptop deposit, or certificate fees for an internship.',
+  'Be cautious of recruiters reaching out from unverified free webmail domains when claiming to represent large enterprises.',
+  'Avoid "unpaid full-time production work for 6 months" with vague role expectations or no mentorship structure.',
+  'Confirm written offer terms covering duration, deliverables, reporting manager, and working hours before onboarding.',
+  'Never share banking OTPs, Aadhaar/PAN scans over chat apps before formal HR verification.'
+];
+
+export const INTERNSHIP_PREPARATION_GUIDES: Record<'btech' | 'bca' | 'law' | 'multimedia', DegreePreparationGuide> = {
+  btech: {
+    id: 'btech',
+    label: 'B.Tech Engineering',
+    tagline: 'Bridge core CS, AI/ML, and engineering fundamentals into verifiable technical proof-of-work.',
+    targetRoles: ['Software Engineering Intern', 'AI & Machine Learning Intern', 'Backend / Systems Intern', 'Robotics & Embedded Intern'],
+    technicalSkills: ['Data Structures & Algorithms', 'One strong language (C++, Python, Java, or TypeScript)', 'SQL & Data Modeling', 'Git version control & Linux CLI', 'REST APIs & Testing'],
+    softSkills: ['Structured debugging walkthroughs', 'Clear technical documentation', 'Concise status reporting', 'Receiving code review feedback'],
+    projectRecommendations: [
+      { title: 'Full-Stack Academic Management App', focus: 'Authentication, database indexing, input validation, and clean error handling.' },
+      { title: 'Applied ML / Simulation Pipeline', focus: 'Reproducible dataset evaluation, baseline comparisons, and latency profiling.' },
+      { title: 'Systems or CLI Automation Tool', focus: 'Unit-tested file/network utilities demonstrating strong OS fundamentals.' }
+    ],
+    portfolioChecklist: [
+      'Pin 3 repositories with architecture diagrams, setup commands, and clear problem statements.',
+      'Include real measurements (response latency, accuracy, test coverage) instead of vague adjectives.',
+      'Verify every hosted demo link opens without setup friction.'
+    ],
+    resumeGuidance: [
+      'Keep to a strict single-page, single-column layout without multi-column tables or skill bars.',
+      'Write project bullets using Action + Metric + Technical Stack ("Reduced API latency by 35% by indexing MongoDB queries").',
+      'Group Skills cleanly into Languages, Frameworks/Tools, and Core CS Foundations.'
+    ],
+    interviewPreparation: [
+      'Practice talking through brute-force first, then optimizing time and space complexity aloud.',
+      'Prepare a 3-minute deep-dive on one flagship project covering architecture trade-offs and edge cases.',
+      'Revise OS processes/threads, DBMS normalization/ACID, and HTTP request lifecycle.'
+    ],
+    searchStrategies: [
+      'Coordinate early with your college Training & Placement (T&P) cell and faculty research labs.',
+      'Research target engineering teams directly via official company career pages during summer/winter windows.',
+      'Reach out respectfully to alumni engineers for technical informational chats before hiring cycles begin.',
+      'Participate in campus hackathons and national student innovation challenges for direct talent visibility.'
+    ],
+    communicationTips: [
+      'Send concise 4-line emails stating degree, semester, relevant project link, and availability window.',
+      'Attach a single PDF resume (under 2 MB) named clearly as `FirstName_LastName_Resume.pdf`.',
+      'Follow up politely once after 5-7 business days without sending repeated messages.'
+    ]
+  },
+  bca: {
+    id: 'bca',
+    label: 'BCA Honours',
+    tagline: 'Stand out as an application developer through shipped software, clean UI craft, and strong database foundations.',
+    targetRoles: ['Full-Stack Web Developer Intern', 'Frontend React / TypeScript Intern', 'Database & Backend API Intern', 'QA Automation Intern'],
+    technicalSkills: ['JavaScript / TypeScript & React', 'Node.js / Express REST APIs', 'MongoDB & SQL Queries', 'Responsive CSS & Accessibility', 'Git Collaboration Workflows'],
+    softSkills: ['Translating requirements into screens', 'Proactive deadline communication', 'Collaborative PR reviews', 'User empathy'],
+    projectRecommendations: [
+      { title: 'Responsive SaaS Dashboard Clone', focus: 'Role-based UI, dark/light theme support, and clean API state management.' },
+      { title: 'Inventory or Campus Service API', focus: 'Pagination, validation schemas, auth guards, and API docs.' },
+      { title: 'Automated End-to-End Test Suite', focus: 'Regression checks for core user flows and edge cases.' }
+    ],
+    portfolioChecklist: [
+      'Showcase live working projects with clean README screenshots and clear feature notes.',
+      'Highlight problem-solving beyond UI polish: auth security, form validation, and error states.',
+      'Maintain a tidy technical summary linking each project to core BCA subjects.'
+    ],
+    resumeGuidance: [
+      'Lead with Projects and Technical Skills right below Education to emphasize hands-on execution.',
+      'Avoid listing tutorials as projects—highlight original features you designed and tested.',
+      'Include expected graduation year and semester availability upfront.'
+    ],
+    interviewPreparation: [
+      'Be ready to trace asynchronous JavaScript, React state updates, and SQL joins on a whiteboard.',
+      'Practice explaining how authentication tokens, CORS, and REST status codes work end-to-end.',
+      'Revisit foundational C/C++/Java OOP concepts covered in early semesters.'
+    ],
+    searchStrategies: [
+      'Start targeting software studios and product startups directly through campus placement drives in Semesters 3–5.',
+      'Connect with senior BCA/MCA alumni via department mentorship networks.',
+      'Look for university-industry project incubations and local tech community meetups.'
+    ],
+    communicationTips: [
+      'Lead outreach messages with a working project highlight tailored to the team’s tech stack.',
+      'Respond promptly to technical take-home assignments and document setup instructions carefully.'
+    ]
+  },
+  law: {
+    id: 'law',
+    label: 'Law (BA/BBA LLB)',
+    tagline: 'Build credible legal research, statutory drafting, and advocacy readiness for chambers and corporate firms.',
+    targetRoles: ['Corporate Legal Intern', 'Litigation & Chambers Intern', 'IPR & Technology Law Intern', 'Judicial Research Intern'],
+    technicalSkills: ['Legal Research & Case Digesting', 'Contract & Petition Drafting', 'Statutory Interpretation', 'Uniform Legal Citation (Bluebook/OSCOLA)', 'Due Diligence Structuring'],
+    softSkills: ['Precise written argumentation', 'Courtroom & client confidentiality', 'Concise oral case summarization', 'Time-sensitive filing discipline'],
+    projectRecommendations: [
+      { title: 'Annotated Case Brief Portfolio', focus: 'Structured issue-rule-application-conclusion (IRAC) notes on landmark judgments.' },
+      { title: 'Sample Commercial Agreement Checklist', focus: 'Indemnity, termination, confidentiality, and dispute resolution clause analysis.' },
+      { title: 'Moot Court Memorial Excerpt', focus: 'Jurisdiction, framed issues, and statutory citations formatted cleanly.' }
+    ],
+    portfolioChecklist: [
+      'Prepare two crisp writing samples (under 1,500 words each) scrubbed of confidential client data.',
+      'Organize moot court awards, journal publications, and clinic participation chronologically.',
+      'Verify citation consistency before sharing any legal research note.'
+    ],
+    resumeGuidance: [
+      'Maintain a formal, clean two-column-free legal CV limited to 1 page (max 2 for senior years).',
+      'List relevant coursework (Contract Law, Company Law, Constitutional Law, CrPC/BNSS, IPR).',
+      'Highlight tangible outputs: memorials drafted, research briefs authored, legal aid clinics attended.'
+    ],
+    interviewPreparation: [
+      'Know every matter, publication, or moot proposition mentioned on your CV in depth.',
+      'Practice summarizing a recent High Court or Supreme Court ruling clearly in under 2 minutes.',
+      'Revise core statutory sections in Contracts, Torts, Constitutional Rights, and Corporate Governance.'
+    ],
+    searchStrategies: [
+      'Apply 8–12 weeks prior to winter/summer court vacations through official law school internship committees.',
+      'Write directly to advocate chambers, legal aid clinics, regulatory bodies, and firm HR desks.',
+      'Leverage moot court judges, faculty advisors, and alumni associates for introductions.'
+    ],
+    communicationTips: [
+      'Keep cover emails formal, concise, and strictly proofread with zero typographical errors.',
+      'Never cold-email sensitive client speculations or unverified legal claims.'
+    ]
+  },
+  multimedia: {
+    id: 'multimedia',
+    label: 'Multimedia & Design',
+    tagline: 'Turn creative fundamentals into focused showreels, interactive UX case studies, and production-ready studio assets.',
+    targetRoles: ['3D Animation & Modeling Intern', 'UI/UX Product Design Intern', 'VFX & Compositing Intern', 'Motion Graphics Intern'],
+    technicalSkills: ['3D Modeling & Clean Topology (Maya / Blender)', 'UI Systems & Prototyping (Figma)', 'Color Theory, Lighting & Composition', 'Motion Timing & Storyboarding', 'Render Pipeline Optimization'],
+    softSkills: ['Receiving iterative art critique calmly', 'Working within brief constraints', 'Organized asset naming & file hygiene', 'Cross-discipline handoff'],
+    projectRecommendations: [
+      { title: '60-Second Focused Demo Showreel', focus: 'Wireframe -> clay -> lighting pass breakdowns showcasing your strongest shots first.' },
+      { title: 'End-to-End Product UX Case Study', focus: 'User problem, information architecture, component library, and usability testing insights.' },
+      { title: 'Game-Ready Environment or Prop Pack', focus: 'Clean UV layout, PBR texturing, and real-time frame-rate budgets.' }
+    ],
+    portfolioChecklist: [
+      'Curate ruthlessly: 4 strong finished pieces outperform 20 unfinished experiments.',
+      'State your exact role on team projects (e.g., Rigging, Environment Lighting, UI Design System).',
+      'Provide downloadable or offline-ready PDF case study decks alongside showreel video files.'
+    ],
+    resumeGuidance: [
+      'Keep resume typography clean and readable so it passes studio coordinator screening quickly.',
+      'List production tools accurately with context of deliverables created in each tool.',
+      'Place your portfolio/showreel headline clearly in the contact header.'
+    ],
+    interviewPreparation: [
+      'Prepare to walk through design decisions: why a layout, shader, or animation curve solved the brief.',
+      'Expect live critique discussions—demonstrate curiosity and willingness to iterate.',
+      'Know export specs, aspect ratios, polygon budgets, and accessibility contrast basics.'
+    ],
+    searchStrategies: [
+      'Apply through design school critique showcases, game/animation studio graduate tracks, and studio career pages.',
+      'Participate in design sprints, studio open-critique workshops, and academic creative exhibitions.',
+      'Build relationships with senior studio alumni and art leads for portfolio feedback sessions.'
+    ],
+    communicationTips: [
+      'Pitch studio leads with a respectful 3-sentence introduction plus your showreel highlight timestamp.',
+      'Compress sample PDF decks cleanly without sacrificing image clarity.'
+    ]
+  }
+};
+
 export const DEGREE_CAREER_PLAYBOOKS = {
   btech: {
-    title: 'B.Tech & BCA Engineering Career Guide',
+    title: 'B.Tech Engineering Preparation Playbook',
     sections: [
       {
-        id: 'playbook-leetcode',
-        heading: '🎯 LeetCode & Problem Solving Strategy (The 75-Pattern Guide)',
+        id: 'playbook-dsa',
+        heading: 'Algorithmic Problem-Solving Strategy',
         badge: 'Technical Interviews',
         steps: [
-          'Master Blind 75 / NeetCode 150 patterns: Focus on Sliding Window, Two Pointers, Monotonic Stacks, and Tree Traversals.',
-          'Always state the Big-O Time & Space Complexity out loud before writing a single line of code.',
-          'Practice in the Smart Study Buddy In-Browser Coding Arena to simulate strict timed assessments.'
+          'Focus on core patterns: Sliding Window, Two Pointers, Binary Search, Monotonic Stacks, Trees, and Graph Traversals.',
+          'Always articulate Big-O Time and Space Complexity before writing implementation code.',
+          'Practice timed coding drills regularly in the Smart Study Buddy Coding Arena.'
         ]
       },
       {
-        id: 'playbook-opensource',
-        heading: '🌐 Open-Source Contribution & GitHub Portfolio',
-        badge: 'Practical Edge',
+        id: 'playbook-portfolio',
+        heading: 'Engineering Proof-of-Work Portfolio',
+        badge: 'Projects & Git',
         steps: [
-          'Find repositories tagged "good-first-issue" or participate in Google Summer of Code (GSoC) & GirlScript Summer of Code (GSSoC).',
-          'Document every repository with high-quality READMEs containing GIF architecture demos, installation commands, and system architecture charts.',
-          'Maintain green contribution heatmaps by committing cleanly structured atomic PRs.'
+          'Ship 2–3 well-tested full-stack or AI/systems repositories with architecture notes and setup guides.',
+          'Write clean commit histories, automated checks, and clear API documentation.',
+          'Avoid submitting unfinished tutorial clones on your resume.'
         ]
       },
       {
         id: 'playbook-resume',
-        heading: '📄 ATS Tech Resume Standards',
-        badge: 'Recruiter Screening',
+        heading: 'ATS Engineering Resume Standards',
+        badge: 'Resume Prep',
         steps: [
-          'Use the Google X-Y-Z formula: "Accomplished [X] as measured by [Y], by doing [Z]".',
-          'Keep single-column clean format without complex tables or skill percentage bars that confuse ATS scanners.',
-          'List verified live deployment URLs and GitHub repositories for all featured capstone projects.'
+          'Use Action + Impact + Tech formula ("Built [X], improving [Y] using [Z]").',
+          'Keep a single-column format free of complex tables or percentage bars.',
+          'Tailor technical keywords cleanly to the target engineering track.'
+        ]
+      }
+    ]
+  },
+  bca: {
+    title: 'BCA Honours Preparation Playbook',
+    sections: [
+      {
+        id: 'playbook-bca-stack',
+        heading: 'Full-Stack & Database Fluency',
+        badge: 'Core Stack',
+        steps: [
+          'Master React state flow, REST/JSON contracts, MongoDB queries, and relational SQL joins.',
+          'Demonstrate complete CRUD apps covering validation, auth tokens, and error handling.',
+          'Write clean TypeScript interfaces shared across client and server.'
+        ]
+      },
+      {
+        id: 'playbook-bca-showcase',
+        heading: 'Project Presentation & Documentation',
+        badge: 'Portfolio',
+        steps: [
+          'Include user flow walkthroughs, database schemas, and testing steps in project documentation.',
+          'Focus on usability and responsive layouts across mobile and desktop viewports.',
+          'Highlight capstone team projects alongside individual contributions.'
+        ]
+      },
+      {
+        id: 'playbook-bca-interview',
+        heading: 'Technical & Behavioral Readiness',
+        badge: 'Interviews',
+        steps: [
+          'Practice explaining how HTTP requests, JWT auth, and database indexes work in simple terms.',
+          'Prepare concise STAR examples describing bugs resolved or team deadlines met.',
+          'Ask thoughtful questions about code review culture and mentorship during interviews.'
         ]
       }
     ]
   },
   law: {
-    title: 'Law Jurisprudence Career & Judicial Clerkship Guide',
+    title: 'Law Preparation & Clerkship Playbook',
     sections: [
       {
         id: 'playbook-lawfirms',
-        heading: '⚖️ Tier-1 Law Firm Application Timelines (CAM, SAM, Trilegal, Khaitan)',
-        badge: 'Corporate Law',
+        heading: 'Corporate & Chambers Preparation Timeline',
+        badge: 'Planning',
         steps: [
-          'Apply 3-4 months in advance via formal internship portals and HR partner referrals.',
-          'Highlight courses completed in Company Law, Mergers & Acquisitions, Competition Act, and Insolvency & Bankruptcy Code (IBC).',
-          'Maintain a minimum CGPA of 7.5+ and include sample legal due diligence notes.'
+          'Prepare applications 2–4 months ahead of semester breaks via placement committees and chambers.',
+          'Highlight strong coursework in Contracts, Company Law, Constitutional Law, and Procedure.',
+          'Compile clean case digests and due diligence practice notes ahead of interview windows.'
         ]
       },
       {
         id: 'playbook-clerkship',
-        heading: '🏛️ High Court & Supreme Court Research Clerkships',
-        badge: 'Judiciary & Litigation',
+        heading: 'Judicial Clerkship & Research Readiness',
+        badge: 'Judiciary & Research',
         steps: [
-          'Track official High Court Registry notifications published in August and January.',
-          'Prepare writing samples on contemporary constitutional debates and landmark apex court rulings.',
-          'Hone rapid case digest reading and Bluebook 21st Edition legal citations.'
+          'Monitor official court registry internship notices ahead of winter and summer sessions.',
+          'Maintain concise writing samples analyzing landmark apex court constitutional rulings.',
+          'Practice rapid ratio decidendi extraction and consistent legal citation formatting.'
         ]
       },
       {
         id: 'playbook-moot',
-        heading: '📜 Moot Court Memorial & Drafting Mastery',
+        heading: 'Moot Court & Drafting Excellence',
         badge: 'Advocacy Skills',
         steps: [
-          'Master structural petition drafting: Statement of Jurisdiction, Issues Raised, Summary of Pleadings, and Prayer for Relief.',
-          'Use SCC Online and Manupatra for authoritative legal ratio decidendi citations.',
-          'Engage in national moot competitions like Philip C. Jessup, Bar Council of India, and Stetson International.'
+          'Master structured pleadings: Jurisdiction, Issues Raised, Arguments Advanced, and Prayer.',
+          'Strengthen oral precision under questioning during timed internal moot rounds.',
+          'Document every competition brief and legal aid clinic role clearly in your CV.'
         ]
       }
     ]
   },
   multimedia: {
-    title: 'Multimedia, Animation, VFX & UI/UX Product Design Guide',
+    title: 'Multimedia, VFX & Design Playbook',
     sections: [
       {
         id: 'playbook-showreel',
-        heading: '🎬 3D Animation & VFX Showreel Blueprint',
+        heading: '60-Second Showreel Blueprint',
         badge: 'Visual Portfolio',
         steps: [
-          'Keep your demo showreel strictly under 60–90 seconds: Place your absolute best work in the first 10 seconds.',
-          'Show the complete breakdown: Wireframe -> Clay render -> Lighting passes -> Final composite.',
-          'Host on ArtStation, Vimeo (high bitrate), and Behance with breakdown descriptions.'
+          'Keep your showreel strictly under 60–90 seconds and lead with your strongest shot in the first 10 seconds.',
+          'Show breakdowns clearly: Wireframe -> Clay -> Lighting Pass -> Final Composite.',
+          'Label software used and your specific contribution cleanly on screen.'
         ]
       },
       {
         id: 'playbook-case-study',
-        heading: '📱 UI/UX Case Study Architecture (Figma to Production)',
+        heading: 'UI/UX Case Study Architecture',
         badge: 'Product Design',
         steps: [
-          'Structure case studies with: Problem Statement -> User Persona & Insights -> Heuristic Analysis -> Wireframes -> Design System -> Usability Metrics.',
-          'Explain the "Why" behind UX decisions, rather than just displaying pretty mockups.',
-          'Demonstrate proficiency in Figma auto-layout, component variables, and interactive prototyping.'
+          'Follow Problem -> Research Insights -> Wireframes -> Design System -> Testing Iteration.',
+          'Explain why design trade-offs improved accessibility or task speed instead of showing mockups alone.',
+          'Demonstrate tidy Figma component naming and responsive breakpoints.'
         ]
       },
       {
-        id: 'playbook-freelance',
-        heading: '🚀 Pitching International Clients & Design Challenges',
-        badge: 'Freelance & Studio',
+        id: 'playbook-critique',
+        heading: 'Studio Critique & Rights Awareness',
+        badge: 'Studio Readiness',
         steps: [
-          'Participate in Weekly Dribbble and Daily UI challenges to build public visibility.',
-          'Prepare standardized client contracts, intellectual property buyout clauses, and milestone invoices.',
-          'Develop an active personal brand showcasing design systems and 3D breakdown timelapses.'
+          'Practice welcoming art-director feedback objectively and iterating quickly.',
+          'Keep organized source project hierarchies and non-destructive layer workflows.',
+          'Never submit unpaid commercial client deliverables presented as vague "test tasks."'
         ]
       }
     ]

@@ -1,20 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Briefcase,
+  AlertTriangle,
+  CheckCircle2,
   Code2,
   Edit3,
-  ExternalLink,
   Plus,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import { InternshipCategory, InternshipOpportunity, InternshipSourcePlatform, Problem, TestCase } from '../types';
-
-type ManagerTab = 'problems' | 'internships';
+import { CodeExecutionStatusResponse, Problem, TestCase } from '../types';
 
 interface AdminContentManagerProps {
-  defaultTab?: ManagerTab;
   onChanged?: () => void;
 }
 
@@ -30,17 +27,15 @@ const getAuthHeaders = (): HeadersInit => {
 };
 
 export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
-  defaultTab = 'problems',
   onChanged,
 }) => {
-  const [tab, setTab] = useState<ManagerTab>(defaultTab);
   const [problems, setProblems] = useState<Problem[]>([]);
-  const [internships, setInternships] = useState<InternshipOpportunity[]>([]);
+  const [sandboxStatus, setSandboxStatus] = useState<CodeExecutionStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterDifficultyOrTrack, setFilterDifficultyOrTrack] = useState('all');
+  const [filterDifficulty, setFilterDifficulty] = useState('all');
   const [page, setPage] = useState(1);
   const pageSize = 8;
 
@@ -59,60 +54,33 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
   const [pTags, setPTags] = useState('');
   const [pTestCases, setPTestCases] = useState<TestCase[]>([]);
 
-  // Internship modal state
-  const [isInternshipModalOpen, setIsInternshipModalOpen] = useState(false);
-  const [editingInternship, setEditingInternship] = useState<InternshipOpportunity | null>(null);
-  const [iTitle, setITitle] = useState('');
-  const [iCompany, setICompany] = useState('');
-  const [iCategory, setICategory] = useState<InternshipCategory>('all');
-  const [iLocation, setILocation] = useState('Remote');
-  const [iType, setIType] = useState('Internship');
-  const [iWorkMode, setIWorkMode] = useState<'Remote' | 'Hybrid' | 'On-site'>('Remote');
-  const [iIsPaid, setIIsPaid] = useState(true);
-  const [iStipend, setIStipend] = useState('₹15,000/month');
-  const [iDuration, setIDuration] = useState('3 Months');
-  const [iDeadline, setIDeadline] = useState('2026-12-31');
-  const [iApplyUrl, setIApplyUrl] = useState('https://');
-  const [iPlatform, setIPlatform] = useState<InternshipSourcePlatform>('Direct Portal');
-  const [iEligibility, setIEligibility] = useState('');
-  const [iRequirements, setIRequirements] = useState('');
-  const [iIsSample, setIIsSample] = useState(false);
-  const [iDesc, setIDesc] = useState('');
-  const [iTags, setITags] = useState('');
-
   const [submitting, setSubmitting] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState<{ kind: ManagerTab; id: string; label: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ id: string; label: string } | null>(null);
 
   const loadData = async () => {
     setLoading(true);
     setError('');
     try {
-      const [probRes, intRes] = await Promise.all([
+      const [probRes, codeStatusRes] = await Promise.all([
         fetch('/api/admin/problems', { headers: getAuthHeaders() }),
-        fetch('/api/admin/internships', { headers: getAuthHeaders() }),
+        fetch('/api/code/status')
       ]);
       const probData = await probRes.json();
-      const intData = await intRes.json();
       if (!probRes.ok) throw new Error(probData.error || 'Failed to load coding problems.');
-      if (!intRes.ok) throw new Error(intData.error || 'Failed to load internships.');
       setProblems(probData.problems || []);
-      setInternships(intData.internships || []);
+      if (codeStatusRes.ok) {
+        setSandboxStatus((await codeStatusRes.json()) as CodeExecutionStatusResponse);
+      }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to load content.');
+      setError(err instanceof Error ? err.message : 'Unable to load coding problems.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, []);
-
-  useEffect(() => {
-    setPage(1);
-    setFilterDifficultyOrTrack('all');
-    setSearchQuery('');
-  }, [tab]);
 
   const openProblemCreate = () => {
     setEditingProblem(null);
@@ -185,101 +153,14 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     }
   };
 
-  const openInternshipCreate = () => {
-    setEditingInternship(null);
-    setITitle('');
-    setICompany('');
-    setICategory('all');
-    setILocation('Remote');
-    setIType('Internship');
-    setIWorkMode('Remote');
-    setIIsPaid(true);
-    setIStipend('₹15,000/month');
-    setIDuration('3 Months');
-    setIDeadline('2026-12-31');
-    setIApplyUrl('https://');
-    setIPlatform('Direct Portal');
-    setIEligibility('');
-    setIRequirements('');
-    setIIsSample(false);
-    setIDesc('');
-    setITags('');
-    setIsInternshipModalOpen(true);
-  };
-
-  const openInternshipEdit = (item: InternshipOpportunity) => {
-    setEditingInternship(item);
-    setITitle(item.title);
-    setICompany(item.company);
-    setICategory(item.degreeCategory);
-    setILocation(item.location);
-    setIType(item.type);
-    setIWorkMode(item.workMode || 'Hybrid');
-    setIIsPaid(typeof item.isPaid === 'boolean' ? item.isPaid : !item.stipend.toLowerCase().includes('unpaid'));
-    setIStipend(item.stipend);
-    setIDuration(item.duration);
-    setIDeadline(item.deadline);
-    setIApplyUrl(item.applyUrl);
-    setIPlatform(item.sourcePlatform);
-    setIEligibility(item.eligibility || '');
-    setIRequirements((item.requirements || []).join('\n'));
-    setIIsSample(Boolean(item.isSample));
-    setIDesc(item.description);
-    setITags((item.tags || []).join(', '));
-    setIsInternshipModalOpen(true);
-  };
-
-  const saveInternship = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true);
-    setError('');
-    try {
-      const payload = {
-        title: iTitle.trim(),
-        company: iCompany.trim(),
-        degreeCategory: iCategory,
-        location: iLocation.trim(),
-        type: iType.trim(),
-        workMode: iWorkMode,
-        isPaid: iIsPaid,
-        stipend: iStipend.trim(),
-        duration: iDuration.trim(),
-        deadline: iDeadline.trim(),
-        applyUrl: iApplyUrl.trim(),
-        sourcePlatform: iPlatform,
-        eligibility: iEligibility.trim(),
-        requirements: iRequirements.split('\n').map((s) => s.trim()).filter(Boolean),
-        isSample: iIsSample,
-        description: iDesc.trim(),
-        tags: iTags.split(',').map((s) => s.trim()).filter(Boolean),
-      };
-      const url = editingInternship
-        ? `/api/admin/internships/${editingInternship.id}`
-        : '/api/admin/internships';
-      const method = editingInternship ? 'PUT' : 'POST';
-      const res = await fetch(url, { method, headers: getAuthHeaders(), body: JSON.stringify(payload) });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save internship.');
-      setIsInternshipModalOpen(false);
-      setStatusMsg(editingInternship ? `Updated internship "${iTitle.trim()}".` : `Created internship "${iTitle.trim()}".`);
-      await loadData();
-      onChanged?.();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to save internship.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleConfirmDelete = async () => {
     if (!confirmDelete) return;
     setError('');
     try {
-      const endpoint =
-        confirmDelete.kind === 'problems'
-          ? `/api/admin/problems/${confirmDelete.id}`
-          : `/api/admin/internships/${confirmDelete.id}`;
-      const res = await fetch(endpoint, { method: 'DELETE', headers: getAuthHeaders() });
+      const res = await fetch(`/api/admin/problems/${confirmDelete.id}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Delete failed.');
       setStatusMsg(`Deleted "${confirmDelete.label}".`);
@@ -293,7 +174,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
 
   const q = searchQuery.trim().toLowerCase();
   const filteredProblems = problems.filter((p) => {
-    const matchDiff = filterDifficultyOrTrack === 'all' || p.difficulty === filterDifficultyOrTrack;
+    const matchDiff = filterDifficulty === 'all' || p.difficulty === filterDifficulty;
     const matchSearch =
       !q ||
       p.title.toLowerCase().includes(q) ||
@@ -301,110 +182,82 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     return matchDiff && matchSearch;
   });
 
-  const filteredInternships = internships.filter((item) => {
-    const matchCat = filterDifficultyOrTrack === 'all' || item.degreeCategory === filterDifficultyOrTrack;
-    const matchSearch =
-      !q ||
-      item.title.toLowerCase().includes(q) ||
-      item.company.toLowerCase().includes(q) ||
-      item.location.toLowerCase().includes(q);
-    return matchCat && matchSearch;
-  });
-
-  const totalItems = tab === 'problems' ? filteredProblems.length : filteredInternships.length;
-  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const totalPages = Math.max(1, Math.ceil(filteredProblems.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const pagedProblems = filteredProblems.slice((safePage - 1) * pageSize, safePage * pageSize);
-  const pagedInternships = filteredInternships.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   return (
     <div className="space-y-6">
+      {/* Execution Provider Admin Diagnostics */}
+      {sandboxStatus && (
+        <div
+          className={`rounded-2xl border p-4 text-xs flex items-start gap-3 ${
+            sandboxStatus.available
+              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+              : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+          }`}
+        >
+          {sandboxStatus.available ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          )}
+          <div className="space-y-1">
+            <div className="font-bold">
+              Code Execution Service ({sandboxStatus.provider}): {sandboxStatus.available ? 'Online' : 'Unavailable'}
+            </div>
+            <div>{sandboxStatus.statusMessage}</div>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-              Coding Arena & Internship Opportunities
+            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Code2 className="w-5 h-5 text-indigo-600" />
+              Coding Arena Problem Bank ({problems.length})
             </h2>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Publish, edit, and validate MongoDB-persisted coding problems and verified internship listings.
+              Publish, edit, and validate MongoDB-persisted coding problems and hidden judge test cases.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => setTab('problems')}
-              className={`px-3.5 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
-                tab === 'problems'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              <Code2 className="w-4 h-4" />
-              Coding Problems ({problems.length})
-            </button>
-            <button
-              onClick={() => setTab('internships')}
-              className={`px-3.5 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
-                tab === 'internships'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              <Briefcase className="w-4 h-4" />
-              Internships ({internships.length})
-            </button>
-          </div>
-        </div>
-
-        <div className="mt-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-          <div className="flex flex-1 flex-col sm:flex-row gap-3">
-            <div className="relative flex-1 max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setPage(1);
-                }}
-                placeholder={
-                  tab === 'problems' ? 'Search problems by title or category...' : 'Search by role, company, or location...'
-                }
-                className="admin-input pl-9"
-              />
-            </div>
-            <select
-              value={filterDifficultyOrTrack}
-              onChange={(e) => {
-                setFilterDifficultyOrTrack(e.target.value);
-                setPage(1);
-              }}
-              className="admin-input sm:w-48"
-            >
-              {tab === 'problems' ? (
-                <>
-                  <option value="all">All Difficulties</option>
-                  <option value="Easy">Easy</option>
-                  <option value="Medium">Medium</option>
-                  <option value="Hard">Hard</option>
-                </>
-              ) : (
-                <>
-                  <option value="all">All Degree Tracks</option>
-                  <option value="btech">B.Tech</option>
-                  <option value="bca">BCA</option>
-                  <option value="law">LLB / Law</option>
-                  <option value="multimedia">Multimedia</option>
-                </>
-              )}
-            </select>
-          </div>
           <button
-            onClick={tab === 'problems' ? openProblemCreate : openInternshipCreate}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
+            onClick={openProblemCreate}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold self-start md:self-auto"
           >
             <Plus className="w-4 h-4" />
-            {tab === 'problems' ? 'Add Coding Problem' : 'Add Internship'}
+            Add Coding Problem
           </button>
+        </div>
+
+        <div className="mt-5 flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search problems by title or category..."
+              className="admin-input pl-9"
+            />
+          </div>
+          <select
+            value={filterDifficulty}
+            onChange={(e) => {
+              setFilterDifficulty(e.target.value);
+              setPage(1);
+            }}
+            className="admin-input sm:w-48"
+          >
+            <option value="all">All Difficulties</option>
+            <option value="Easy">Easy</option>
+            <option value="Medium">Medium</option>
+            <option value="Hard">Hard</option>
+          </select>
         </div>
 
         {statusMsg && (
@@ -425,8 +278,8 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
 
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
         {loading ? (
-          <div className="p-10 text-center text-sm text-slate-500">Loading records...</div>
-        ) : tab === 'problems' ? (
+          <div className="p-10 text-center text-sm text-slate-500">Loading coding problems...</div>
+        ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -478,78 +331,9 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                           <Edit3 className="w-4 h-4" />
                         </button>
                         <button
-                          onClick={() => setConfirmDelete({ kind: 'problems', id: p.id, label: p.title })}
+                          onClick={() => setConfirmDelete({ id: p.id, label: p.title })}
                           className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                           title="Delete problem"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-4">Role & Company</th>
-                  <th className="py-3 px-4">Track</th>
-                  <th className="py-3 px-4">Stipend & Duration</th>
-                  <th className="py-3 px-4">Portal</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                {pagedInternships.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-10 text-center text-slate-500">
-                      No matching internships found.
-                    </td>
-                  </tr>
-                ) : (
-                  pagedInternships.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100">{item.title}</div>
-                        <div className="text-xs text-slate-500">
-                          {item.company} • {item.location}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 uppercase text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                        {item.degreeCategory}
-                      </td>
-                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
-                        {item.stipend} • {item.duration}
-                      </td>
-                      <td className="py-3 px-4">
-                        <a
-                          href={item.applyUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
-                        >
-                          {item.sourcePlatform}
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
-                        <button
-                          onClick={() => openInternshipEdit(item)}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-                          title="Edit internship"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() =>
-                            setConfirmDelete({ kind: 'internships', id: item.id, label: `${item.title} (${item.company})` })
-                          }
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                          title="Delete internship"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -565,7 +349,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
         {totalPages > 1 && (
           <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
             <span>
-              Page {safePage} of {totalPages} ({totalItems} records)
+              Page {safePage} of {totalPages} ({filteredProblems.length} records)
             </span>
             <div className="flex gap-2">
               <button
@@ -663,7 +447,6 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                 <input value={pTags} onChange={(e) => setPTags(e.target.value)} className="admin-input" />
               </div>
 
-              {/* Judge Test Cases Editor */}
               <div className="space-y-2 border-t border-slate-200 dark:border-slate-800 pt-3">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
@@ -758,147 +541,6 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
         </div>
       )}
 
-      {/* Internship Form Modal */}
-      {isInternshipModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                {editingInternship ? 'Edit Internship Opportunity' : 'Add Internship Opportunity'}
-              </h3>
-              <button onClick={() => setIsInternshipModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={saveInternship} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Role Title</label>
-                  <input required value={iTitle} onChange={(e) => setITitle(e.target.value)} className="admin-input" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Company / Organization</label>
-                  <input required value={iCompany} onChange={(e) => setICompany(e.target.value)} className="admin-input" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Degree Category</label>
-                  <select
-                    value={iCategory}
-                    onChange={(e) => setICategory(e.target.value as InternshipCategory)}
-                    className="admin-input"
-                  >
-                    <option value="all">All Programs</option>
-                    <option value="btech">B.Tech</option>
-                    <option value="bca">BCA</option>
-                    <option value="law">LLB / Law</option>
-                    <option value="multimedia">Multimedia</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Source Platform</label>
-                  <select
-                    value={iPlatform}
-                    onChange={(e) => setIPlatform(e.target.value as InternshipSourcePlatform)}
-                    className="admin-input"
-                  >
-                    <option value="Direct Portal">Direct Portal</option>
-                    <option value="AICTE">AICTE</option>
-                    <option value="Internshala">Internshala</option>
-                    <option value="LinkedIn">LinkedIn</option>
-                    <option value="Lawctopus">Lawctopus</option>
-                    <option value="AngelList">AngelList</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Location</label>
-                  <input required value={iLocation} onChange={(e) => setILocation(e.target.value)} className="admin-input" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Work Mode</label>
-                  <select
-                    value={iWorkMode}
-                    onChange={(e) => setIWorkMode(e.target.value as 'Remote' | 'Hybrid' | 'On-site')}
-                    className="admin-input"
-                  >
-                    <option value="Remote">Remote</option>
-                    <option value="Hybrid">Hybrid</option>
-                    <option value="On-site">On-site</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Role Type</label>
-                  <input required value={iType} onChange={(e) => setIType(e.target.value)} className="admin-input" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Stipend</label>
-                  <input required value={iStipend} onChange={(e) => setIStipend(e.target.value)} className="admin-input" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Duration</label>
-                  <input required value={iDuration} onChange={(e) => setIDuration(e.target.value)} className="admin-input" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Deadline (YYYY-MM-DD)</label>
-                  <input required value={iDeadline} onChange={(e) => setIDeadline(e.target.value)} className="admin-input" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Apply URL (https://...)</label>
-                  <input required type="url" value={iApplyUrl} onChange={(e) => setIApplyUrl(e.target.value)} className="admin-input" />
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-6 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={iIsPaid} onChange={(e) => setIIsPaid(e.target.checked)} />
-                  <span>Paid Stipend Opportunity</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={iIsSample} onChange={(e) => setIIsSample(e.target.checked)} />
-                  <span>Mark as Illustrative Sample Listing</span>
-                </label>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Eligibility Criteria</label>
-                <input
-                  value={iEligibility}
-                  onChange={(e) => setIEligibility(e.target.value)}
-                  placeholder="e.g. Pursuing B.Tech / BCA Sem 4-8 with Git portfolio"
-                  className="admin-input"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Requirements (one per line)</label>
-                <textarea rows={2} value={iRequirements} onChange={(e) => setIRequirements(e.target.value)} className="admin-input text-xs" />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Description</label>
-                <textarea required rows={3} value={iDesc} onChange={(e) => setIDesc(e.target.value)} className="admin-input" />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Tags (comma separated)</label>
-                <input value={iTags} onChange={(e) => setITags(e.target.value)} className="admin-input" />
-              </div>
-              <div className="flex justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsInternshipModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold disabled:opacity-50"
-                >
-                  {submitting ? 'Saving...' : 'Save Internship'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Confirmation Dialog */}
       {confirmDelete && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-xl">

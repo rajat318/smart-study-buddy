@@ -20,9 +20,7 @@ import {
   Scale,
   Palette,
   Lightbulb,
-  ExternalLink,
   ChevronRight,
-  Info,
   RefreshCw,
   Share2,
   FileCheck,
@@ -246,16 +244,12 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                <span>AI Career Intelligence Engine</span>
-              </span>
-              <span className="px-3 py-1 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
-                <Info className="w-3.5 h-3.5" />
-                <span>Guidance & Roadmap Only • No External Job Scraping</span>
+                <span>AI Career Advisor</span>
               </span>
             </div>
 
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-              AI Internship Guidance & Academic Roadmap System
+              AI Career & Internship Preparation Roadmap
             </h1>
             <p className="text-sm text-slate-300 max-w-3xl leading-relaxed">
               Analyze your current semester skills against industry demands, bridge critical knowledge gaps, and translate your course syllabus into high-impact portfolio projects and outreach blueprints.
@@ -711,7 +705,7 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
                       3. Actionable Application Strategy & Outreach Blueprint
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      How to proactively leverage GitHub, LinkedIn, cold outreach, and proof-of-work.
+                      How to leverage portfolios, structured outreach, and documented proof-of-work.
                     </p>
                   </div>
                 </div>
