@@ -80,10 +80,16 @@ import {
 } from './src/models/schemas';
 
 dotenv.config({ path: '.env.local' });
+dotenv.config();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const BCRYPT_ROUNDS = 12;
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+
+if (IS_PRODUCTION || process.env.TRUST_PROXY === 'true') {
+  app.set('trust proxy', 1);
+}
 
 class AuthConfigError extends Error {
   constructor(message: string) {
@@ -105,10 +111,14 @@ const signAuthToken = (payload: { id: string; email: string; role: 'student' | '
 
 // Middleware & Security Hardening
 app.disable('x-powered-by');
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  const forwardedProto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim();
+  if (IS_PRODUCTION && (req.secure || forwardedProto === 'https')) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 
@@ -165,11 +175,27 @@ app.use((req, _res, next) => {
   next();
 });
 
-const uploadsRootDirectory = path.join(process.cwd(), 'uploads');
+const defaultLocalUploadsRoot = path.join(process.cwd(), 'uploads');
+const customUploadsDirConfigured = Boolean(process.env.UPLOADS_DIR?.trim());
+const uploadsRootDirectory = path.resolve(process.env.UPLOADS_DIR?.trim() || defaultLocalUploadsRoot);
 const notesUploadDirectory = path.join(uploadsRootDirectory, 'notes');
 const pyqsUploadDirectory = path.join(uploadsRootDirectory, 'pyqs');
 fs.mkdirSync(notesUploadDirectory, { recursive: true });
 fs.mkdirSync(pyqsUploadDirectory, { recursive: true });
+
+if (customUploadsDirConfigured) {
+  const bundledNotesDir = path.join(defaultLocalUploadsRoot, 'notes');
+  if (fs.existsSync(bundledNotesDir)) {
+    for (const entry of fs.readdirSync(bundledNotesDir)) {
+      if (entry.toLowerCase().endsWith('.pdf')) {
+        const dest = path.join(notesUploadDirectory, entry);
+        if (!fs.existsSync(dest)) {
+          fs.copyFileSync(path.join(bundledNotesDir, entry), dest);
+        }
+      }
+    }
+  }
+}
 
 const MAX_PDF_SIZE_BYTES = 50 * 1024 * 1024;
 const VALID_PYQ_EXAM_TYPES: PyqExamType[] = ['End-Sem', 'Mid-Sem', 'Supplementary', 'Internal', 'Practical'];
@@ -233,8 +259,9 @@ const safeResolveUploadPath = (relativeFileUrl: string | undefined): string | nu
   if (!relativeFileUrl || typeof relativeFileUrl !== 'string') return null;
   const cleaned = relativeFileUrl.replace(/^\/+/, '');
   if (!cleaned.startsWith('uploads/')) return null;
-  const resolved = path.resolve(process.cwd(), cleaned);
+  const subPath = cleaned.slice('uploads/'.length);
   const rootResolved = path.resolve(uploadsRootDirectory);
+  const resolved = path.resolve(rootResolved, subPath);
   if (!resolved.startsWith(rootResolved + path.sep)) return null;
   return resolved;
 };
@@ -292,10 +319,63 @@ async function seedMongoDatabase() {
   if (mongoose.connection.readyState !== 1) return;
   const nativeDb = mongoose.connection.db!;
 
-  // 1. Ensure initial platform users exist (hashed with bcrypt) without deleting existing records
-  if ((await PlatformUserModel.countDocuments()) === 0) {
+  // 1. Initialize users safely without hardcoded default credentials in production
+  const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  const envAdminPassword = process.env.ADMIN_PASSWORD?.trim();
+  const envAdminName = process.env.ADMIN_NAME?.trim() || 'Smart Study Buddy Admin';
+
+  if (IS_PRODUCTION) {
+    const existingAdmin = await PlatformUserModel.exists({ role: 'admin' });
+    if (!existingAdmin) {
+      const forbiddenWeak = new Set(['adminpassword', 'password123', 'admin123', 'changeme']);
+      if (envAdminEmail && envAdminPassword) {
+        if (envAdminPassword.length < 12 || forbiddenWeak.has(envAdminPassword.toLowerCase())) {
+          console.error('⚠️ Configuration error: ADMIN_PASSWORD must be at least 12 characters and not a default placeholder in production.');
+        } else {
+          const hashedAdminPassword = await bcrypt.hash(envAdminPassword, BCRYPT_ROUNDS);
+          await PlatformUserModel.create({
+            id: `u-admin-${Date.now()}`,
+            name: envAdminName,
+            email: envAdminEmail,
+            password: hashedAdminPassword,
+            role: 'admin',
+            degreeId: 'btech',
+            specializationId: 'aiml',
+            semester: 8,
+            bcaSemester: 8,
+            college: 'Academic Curriculum & Research Council',
+            targetCareer: 'Platform Administrator',
+            streakDays: 0
+          });
+          console.log(`Initialized production admin account for ${envAdminEmail}.`);
+        }
+      } else {
+        console.warn('⚠️ No admin account exists in MongoDB. Configure ADMIN_EMAIL and ADMIN_PASSWORD (min 12 chars) to initialize admin access.');
+      }
+    }
+  } else if ((await PlatformUserModel.countDocuments()) === 0) {
+    const devSeedUsers = envAdminEmail && envAdminPassword
+      ? [
+          ...db.users.filter((u) => u.role !== 'admin'),
+          {
+            id: 'u-admin-1',
+            name: envAdminName,
+            email: envAdminEmail,
+            password: envAdminPassword,
+            role: 'admin' as const,
+            degreeId: 'btech' as DegreeId,
+            specializationId: 'aiml',
+            semester: 8,
+            bcaSemester: 8,
+            college: 'Academic Curriculum & Research Council',
+            targetCareer: 'Platform Administrator',
+            streakDays: 0
+          }
+        ]
+      : db.users;
+
     const hashedUsers = await Promise.all(
-      db.users.map(async ({ id, name, email, password, role, degreeId, specializationId, semester, bcaSemester, college, targetCareer, streakDays }) => ({
+      devSeedUsers.map(async ({ id, name, email, password, role, degreeId, specializationId, semester, bcaSemester, college, targetCareer, streakDays }) => ({
         id,
         name,
         email: email.toLowerCase().trim(),
@@ -311,7 +391,7 @@ async function seedMongoDatabase() {
       }))
     );
     await PlatformUserModel.insertMany(hashedUsers);
-    console.log(`Seeded ${hashedUsers.length} platform users.`);
+    console.log(`Seeded ${hashedUsers.length} development platform users.`);
   }
 
   // 2. One-time idempotent, non-destructive catalog sync into canonical collections
@@ -1004,6 +1084,59 @@ const verifyAdminToken = (req: express.Request, res: express.Response, next: exp
 };
 
 // ===================================================================
+// 0. DEPLOYMENT HEALTH & READINESS CHECKS
+// ===================================================================
+
+const buildHealthPayload = async () => {
+  await Promise.race([
+    dbConnectionPromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 1500))
+  ]);
+  const mongoConfigured = Boolean(process.env.MONGODB_URI?.trim());
+  const readyState = mongoose.connection.readyState;
+  const dbReady = readyState === 1;
+  const stateLabel =
+    readyState === 1 ? 'connected' : readyState === 2 ? 'connecting' : readyState === 3 ? 'disconnecting' : 'disconnected';
+  const pistonUrl = (process.env.PISTON_API_URL?.trim() || 'https://emkc.org/api/v2/piston').replace(/\/+$/, '');
+  const pistonConfigured = !pistonUrl.includes('emkc.org') || Boolean(process.env.PISTON_API_KEY?.trim());
+  const healthy = mongoConfigured ? dbReady : !IS_PRODUCTION;
+
+  return {
+    healthy,
+    body: {
+      status: healthy ? 'ok' : 'degraded',
+      service: 'smart-study-buddy',
+      environment: process.env.NODE_ENV || 'development',
+      uptimeSeconds: Math.floor(process.uptime()),
+      timestamp: new Date().toISOString(),
+      database: {
+        configured: mongoConfigured,
+        ready: dbReady,
+        state: stateLabel
+      },
+      ai: {
+        configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        model: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite'
+      },
+      execution: {
+        customSandboxConfigured: pistonConfigured
+      },
+      storage: {
+        mode: customUploadsDirConfigured ? 'configured-uploads-dir' : 'local-disk',
+        note: customUploadsDirConfigured
+          ? 'Uploads directory configured via UPLOADS_DIR.'
+          : 'Using local ./uploads disk; mount persistent volume via UPLOADS_DIR on ephemeral hosts.'
+      }
+    }
+  };
+};
+
+app.get(['/api/health', '/healthz'], async (_req, res) => {
+  const { healthy, body } = await buildHealthPayload();
+  return res.status(healthy ? 200 : 503).json(body);
+});
+
+// ===================================================================
 // 1. DYNAMIC CURRICULUM ARCHITECTURE REST API (MongoDB Persisted)
 // ===================================================================
 
@@ -1248,7 +1381,7 @@ app.post('/api/auth/register', authRateLimiter, async (req, res) => {
       return res.status(201).json({ user: { ...safeUser, token } });
     }
 
-    if (process.env.MONGODB_URI) {
+    if (process.env.MONGODB_URI || IS_PRODUCTION) {
       return res.status(503).json({ error: 'Database unavailable. Unable to register student account right now.' });
     }
 
@@ -1323,7 +1456,7 @@ app.post('/api/auth/login', authRateLimiter, async (req, res) => {
       return res.json({ user: { ...safeUser, token } });
     }
 
-    if (process.env.MONGODB_URI) {
+    if (process.env.MONGODB_URI || IS_PRODUCTION) {
       return res.status(503).json({ error: 'Database unavailable. Unable to authenticate right now.' });
     }
 
@@ -1389,7 +1522,7 @@ app.post('/api/auth/admin/login', authRateLimiter, async (req, res) => {
       return res.json({ user: { ...safeUser, token } });
     }
 
-    if (process.env.MONGODB_URI) {
+    if (process.env.MONGODB_URI || IS_PRODUCTION) {
       return res.status(503).json({ error: 'Database unavailable. Unable to authenticate admin right now.' });
     }
 
@@ -1699,7 +1832,7 @@ app.put('/api/admin/degrees/:id', verifyAdminToken, async (req, res) => {
     const updated = await DegreeModel.findOneAndUpdate(
       { $or: [{ id: req.params.id }, { degreeId: req.params.id }] },
       { $set: updates },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) return res.status(404).json({ error: 'Degree program not found.' });
 
@@ -1804,7 +1937,7 @@ app.put('/api/admin/semesters/:id', verifyAdminToken, async (req, res) => {
     const updated = await SemesterConfigModel.findOneAndUpdate(
       { id: req.params.id, recordType: 'semester' },
       { $set: updates },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) return res.status(404).json({ error: 'Semester configuration not found.' });
     await recordAdminAudit(req, {
@@ -1887,7 +2020,7 @@ app.patch('/api/admin/students/:id/status', verifyAdminToken, async (req, res) =
   const updated = await PlatformUserModel.findOneAndUpdate(
     { id: req.params.id, role: 'student' },
     { $set: { status } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!updated) return res.status(404).json({ error: 'Student account not found.' });
 
@@ -2019,7 +2152,7 @@ app.put('/api/admin/resources/:id', verifyAdminToken, async (req, res) => {
     const updated = await ResourceModel.findOneAndUpdate(
       { $or: [{ id: req.params.id }, { resourceId: req.params.id }] },
       { $set: updates },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) return res.status(404).json({ error: 'Resource not found.' });
     await recordAdminAudit(req, {
@@ -2116,7 +2249,7 @@ app.put('/api/admin/subjects/:id', verifyAdminToken, async (req, res) => {
     const updated = await SubjectModel.findOneAndUpdate(
       { $or: [{ id: req.params.id }, { subjectId: req.params.id }] },
       { $set: updates },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) return res.status(404).json({ error: 'Subject not found.' });
     await recordAdminAudit(req, {
@@ -2237,7 +2370,7 @@ app.put('/api/admin/notes/:id', verifyAdminToken, async (req, res) => {
     if (noteModule !== undefined) updates.module = String(noteModule).trim() || 'General Module';
     if (description !== undefined) updates.description = String(description).trim();
 
-    const note = await PdfNoteModel.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true, runValidators: true });
+    const note = await PdfNoteModel.findByIdAndUpdate(req.params.id, { $set: updates }, { returnDocument: 'after', runValidators: true });
     if (!note) return res.status(404).json({ error: 'PDF note not found.' });
     await recordAdminAudit(req, {
       action: 'NOTE_UPDATE',
@@ -2393,7 +2526,7 @@ app.put('/api/admin/pyqs/:id', verifyAdminToken, async (req, res) => {
     const updated = await PyqModel.findOneAndUpdate(
       { $or: [{ id: req.params.id }, ...(mongoose.isValidObjectId(req.params.id) ? [{ _id: req.params.id }] : [])] },
       { $set: updates },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!updated) return res.status(404).json({ error: 'PYQ record not found.' });
     await recordAdminAudit(req, {
@@ -2582,7 +2715,7 @@ app.post('/api/notes/:id/like', authenticateToken, async (req, res) => {
   const updated = await NoteModel.findOneAndUpdate(
     { $or: [{ id: req.params.id }, { noteId: req.params.id }] },
     { $inc: { likes: 1 } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!updated) return res.status(404).json({ error: 'Note not found.' });
   return res.json({ likes: updated.likes });
@@ -2829,7 +2962,7 @@ app.put('/api/todos/:id', authenticateToken, async (req, res) => {
     const updated = await TodoModel.findOneAndUpdate(
       { id: req.params.id, userId },
       { $set: updates },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) return res.status(404).json({ error: 'Todo not found.' });
     return res.json({ todo: updated.toJSON() });
@@ -3054,7 +3187,7 @@ app.put('/api/admin/roadmaps/:id', verifyAdminToken, async (req, res) => {
     const updated = await CareerRoadmapModel.findOneAndUpdate(
       { id: req.params.id },
       { $set: updates },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) return res.status(404).json({ error: 'Career roadmap not found.' });
     await recordAdminAudit(req, {
@@ -3105,7 +3238,7 @@ app.put('/api/roadmaps/progress', authenticateToken, async (req, res) => {
     const updated = await RoadmapProgressModel.findOneAndUpdate(
       { userId, roadmapId: String(roadmapId) },
       { $set: { completedMilestoneIds: cleanIds } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
     return res.json({ progress: updated.toJSON() });
   } catch (err: any) {
@@ -4990,7 +5123,7 @@ app.put('/api/admin/problems/:id', verifyAdminToken, async (req, res) => {
       updates.tags = Array.isArray(tags) ? tags : String(tags).split(',').map((s) => s.trim()).filter(Boolean);
     }
 
-    const updated = await ProblemModel.findOneAndUpdate({ id: req.params.id }, { $set: updates }, { new: true });
+    const updated = await ProblemModel.findOneAndUpdate({ id: req.params.id }, { $set: updates }, { returnDocument: 'after' });
     if (!updated) return res.status(404).json({ error: 'Coding problem not found.' });
     await recordAdminAudit(req, {
       action: 'PROBLEM_UPDATE',
@@ -5144,7 +5277,7 @@ app.put('/api/admin/internships/:id', verifyAdminToken, async (req, res) => {
       updates.tags = Array.isArray(tags) ? tags : String(tags).split(',').map((s) => s.trim()).filter(Boolean);
     }
 
-    const updated = await InternshipOpportunityModel.findOneAndUpdate({ id: req.params.id }, { $set: updates }, { new: true });
+    const updated = await InternshipOpportunityModel.findOneAndUpdate({ id: req.params.id }, { $set: updates }, { returnDocument: 'after' });
     if (!updated) return res.status(404).json({ error: 'Internship opportunity not found.' });
     await recordAdminAudit(req, {
       action: 'INTERNSHIP_UPDATE',
@@ -5338,7 +5471,7 @@ app.patch('/api/internships/applications/:id', authenticateToken, async (req, re
   const updated = await UserApplicationModel.findOneAndUpdate(
     { id: req.params.id, userId },
     { $set: updates },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!updated) return res.status(404).json({ error: 'Application not found.' });
   return res.json({ application: updated.toJSON() });
@@ -5437,6 +5570,15 @@ async function startServer() {
   if (!process.env.JWT_SECRET?.trim()) {
     console.error('⚠️ Configuration error: JWT_SECRET environment variable is not set. Authentication endpoints will fail closed until configured.');
   }
+  if (IS_PRODUCTION && !process.env.MONGODB_URI?.trim()) {
+    console.error('⚠️ Configuration error: MONGODB_URI is required in production. Persistent endpoints and authentication will return HTTP 503.');
+  }
+  if (IS_PRODUCTION && !process.env.GEMINI_API_KEY?.trim()) {
+    console.warn('⚠️ GEMINI_API_KEY is not set. AI endpoints will return HTTP 503 AI_NOT_CONFIGURED.');
+  }
+  if (IS_PRODUCTION && configuredOrigins.size === 0) {
+    console.info('ℹ️ ALLOWED_ORIGINS/APP_URL not set; CORS restricts requests to same-host origins only.');
+  }
 
   // Final sanitized Express error handler (never expose internal stack traces)
   app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -5446,7 +5588,7 @@ async function startServer() {
     return res.status(status).json({ error: message });
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!IS_PRODUCTION) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa'
@@ -5454,16 +5596,52 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    const distIndexPath = path.join(distPath, 'index.html');
+    app.use(express.static(distPath, { maxAge: '1d', index: false }));
+    app.all('/api/*', (_req, res) => {
+      return res.status(404).json({ error: 'API endpoint not found.' });
+    });
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      if (!fs.existsSync(distIndexPath)) {
+        return res.status(503).json({ error: 'Frontend production build not found. Run npm run build before starting.' });
+      }
+      return res.sendFile(distIndexPath);
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Smart Study Buddy Multi-Degree Server active at http://0.0.0.0:${PORT}`);
     dbConnectionPromise = connectToDatabase();
   });
+
+  let shuttingDown = false;
+  const handleShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}; shutting down Smart Study Buddy gracefully...`);
+    const forceTimer = setTimeout(() => {
+      console.error('Forced exit after shutdown timeout.');
+      process.exit(1);
+    }, 10000);
+    forceTimer.unref();
+
+    httpServer.close(async () => {
+      try {
+        if (mongoose.connection.readyState !== 0) {
+          await mongoose.disconnect();
+        }
+        clearTimeout(forceTimer);
+        console.log('Graceful shutdown complete.');
+        process.exit(0);
+      } catch (err) {
+        console.error('Shutdown cleanup error:', err instanceof Error ? err.message : err);
+        process.exit(1);
+      }
+    });
+  };
+
+  process.on('SIGTERM', () => void handleShutdown('SIGTERM'));
+  process.on('SIGINT', () => void handleShutdown('SIGINT'));
 }
 
 startServer();
