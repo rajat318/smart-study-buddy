@@ -1,0 +1,42 @@
+# Render Blueprint for Smart Study Buddy (Single Web Service Architecture)
+# Note: Free-tier Render web services do not support persistent disks and sleep on idle.
+# For persistent PDF/PYQ uploads across restarts on Render, attach a Starter+ disk
+# mounted at /var/data/uploads or configure an external S3-compatible volume/storage layer.
+
+services:
+  - type: web
+    name: smart-study-buddy
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-3.6-flash
+      - key: UPLOADS_DIR
+        value: ./uploads
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: PISTON_API_URL
+        value: https://emkc.org/api/v2/piston
+      - key: PISTON_API_KEY
+        sync: false
