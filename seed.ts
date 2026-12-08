@@ -14,6 +14,7 @@ import {
   SubjectModel
 } from './src/models/schemas';
 import type { Degree, Subject } from './src/types';
+import { formatPdfByteSize, generateSampleAcademicPdf, validatePdfBuffer } from './src/utils/pdfUtils';
 
 dotenv.config({ path: '.env.local' });
 
@@ -109,33 +110,61 @@ const hindiResources = hindiPlaylistTemplates.map((template, index) => {
   };
 });
 
-function buildNoteDocuments() {
-  if (!fs.existsSync(notesDirectory)) throw new Error(`Missing notes directory: ${notesDirectory}`);
+async function buildNoteDocuments() {
+  fs.mkdirSync(notesDirectory, { recursive: true });
   if (sem1To3Subjects.length === 0) throw new Error('No semester 1-3 subjects are available for note links.');
 
-  const pdfMappedNotes = seedPdfNames.map((filename, index) => {
-    const filePath = path.join(notesDirectory, filename);
-    if (!fs.existsSync(filePath)) throw new Error(`Missing required PDF: ${path.join('uploads', 'notes', filename)}`);
-    const subject = sem1To3Subjects[index % sem1To3Subjects.length];
-    return {
-      id: `seed-pdf-note-${index}`,
-      noteId: `seed-pdf-note-${index}`,
-      title: `${subject.name} Mock PDF Notes ${index + 1}`,
-      subjectId: subject.id,
-      subjectName: subject.name,
-      degreeId: subject.degreeId,
-      specializationId: subject.specializationId,
-      semester: subject.semester,
-      topic: subject.topics[0] || 'Core syllabus topics',
-      content: `PDF reference material for ${subject.name}.`,
-      fileType: 'pdf' as const,
-      downloadUrl: `/uploads/notes/${filename}`,
-      authorName: 'Smart Study Buddy Faculty',
-      isVerified: true,
-      likes: 0,
-      createdAt: new Date().toISOString().split('T')[0]
-    };
-  });
+  const pdfMappedNotes = await Promise.all(
+    seedPdfNames.map(async (filename, index) => {
+      const filePath = path.join(notesDirectory, filename);
+      const subject = sem1To3Subjects[index % sem1To3Subjects.length];
+      let fileSizeBytes = 0;
+
+      if (fs.existsSync(filePath)) {
+        const existingBuf = fs.readFileSync(filePath);
+        const validation = await validatePdfBuffer(existingBuf);
+        if (validation.valid) {
+          fileSizeBytes = existingBuf.length;
+        }
+      }
+
+      if (fileSizeBytes === 0) {
+        const generated = await generateSampleAcademicPdf({
+          title: `${subject.name} Sample Study Notes ${index + 1}`,
+          subjectCode: subject.code,
+          subjectName: subject.name,
+          degreeLabel: subject.degreeId.toUpperCase(),
+          semester: subject.semester,
+          topic: subject.topics[0] || 'Core syllabus topics',
+          description: subject.description,
+          topics: subject.topics,
+          credits: subject.credits
+        });
+        fs.writeFileSync(filePath, generated);
+        fileSizeBytes = generated.length;
+      }
+
+      return {
+        id: `seed-pdf-note-${index}`,
+        noteId: `seed-pdf-note-${index}`,
+        title: `${subject.name} Sample PDF Notes ${index + 1}`,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        degreeId: subject.degreeId,
+        specializationId: subject.specializationId,
+        semester: subject.semester,
+        topic: subject.topics[0] || 'Core syllabus topics',
+        content: `Sample PDF reference material for ${subject.name}.`,
+        fileType: 'pdf' as const,
+        fileSize: formatPdfByteSize(fileSizeBytes),
+        downloadUrl: `/uploads/notes/${filename}`,
+        authorName: 'Smart Study Buddy Faculty',
+        isVerified: true,
+        likes: 0,
+        createdAt: new Date().toISOString().split('T')[0]
+      };
+    })
+  );
 
   return [
     ...ALL_NOTES.map((note) => ({ ...note, noteId: note.id })),
@@ -154,7 +183,7 @@ async function upsertByModel(model: mongoose.Model<any>, keyField: string, docs:
 
 async function seed() {
   await mongoose.connect(mongoUri!);
-  const noteDocuments = buildNoteDocuments();
+  const noteDocuments = await buildNoteDocuments();
 
   const [degrees, subjects, resources, notes, problems, internships] = await Promise.all([
     upsertByModel(DegreeModel, 'id', degreeDocuments),

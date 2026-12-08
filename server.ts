@@ -11,6 +11,11 @@ import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import { Type } from '@google/genai';
 import {
+  formatPdfByteSize,
+  generateSampleAcademicPdf,
+  validatePdfBuffer
+} from './src/utils/pdfUtils';
+import {
   AiServiceError,
   PROMPT_INJECTION_GUARD,
   buildCacheKey,
@@ -309,11 +314,24 @@ const deriveYouTubeEmbedUrl = (rawUrl: string): string => {
   return rawUrl;
 };
 
-app.use('/uploads', express.static(uploadsRootDirectory), (_req, res) => {
-  res.status(404).json({ error: 'Uploaded file not found.' });
-});
-
-const mockPdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF');
+app.use(
+  '/uploads',
+  express.static(uploadsRootDirectory, {
+    setHeaders: (res, filePath, _stat) => {
+      if (filePath.toLowerCase().endsWith('.pdf')) {
+        const cleanFilename = path.basename(filePath).replace(/["\r\n]/g, '');
+        const forceDownload = res.req?.query?.download === '1';
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `${forceDownload ? 'attachment' : 'inline'}; filename="${cleanFilename}"`);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+      }
+    }
+  }),
+  (_req, res) => {
+    res.status(404).json({ error: 'Uploaded file not found.' });
+  }
+);
 
 async function seedMongoDatabase() {
   if (mongoose.connection.readyState !== 1) return;
@@ -556,6 +574,113 @@ async function seedMongoDatabase() {
     { id: { $in: ['int-1', 'int-2', 'int-3', 'int-4', 'int-5', 'int-6', 'int-7', 'int-8'] }, isSample: { $exists: false } },
     { $set: { isSample: true } }
   );
+
+  // Idempotently repair corrupted/placeholder seed-*.pdf files and normalize inaccurate fileSize metadata
+  const [seededNoteDocs, seededPdfNoteDocs, allSubjectsList] = await Promise.all([
+    NoteModel.find({ fileType: 'pdf' }).lean(),
+    PdfNoteModel.find({}).lean(),
+    SubjectModel.find({}).lean()
+  ]);
+
+  const subjectById = new Map<string, any>();
+  for (const subj of [...ALL_SUBJECTS, ...(allSubjectsList as any[])]) {
+    const sId = String((subj as any).id || (subj as any).subjectId || '');
+    if (sId) subjectById.set(sId, subj);
+  }
+  const degreeLabelById = new Map<string, string>(
+    SUPPORTED_DEGREES.map((d) => [d.id, d.shortName])
+  );
+
+  const seedTargetMeta = new Map<string, any>();
+  for (const doc of seededNoteDocs as any[]) {
+    const url = String(doc.downloadUrl || doc.fileUrl || '');
+    const fileName = path.basename(url);
+    if (!/^seed-\d+\.pdf$/i.test(fileName)) continue;
+    const baseSubj = subjectById.get(String(doc.subjectId || ''));
+    seedTargetMeta.set(fileName, {
+      title: String(doc.title || `${baseSubj?.name || 'Academic'} Sample Study Notes`).replace(/\bMock\b/gi, 'Sample'),
+      subjectCode: baseSubj?.code || '',
+      subjectName: String(doc.subjectName || baseSubj?.name || 'University Course'),
+      degreeLabel: degreeLabelById.get(String(doc.degreeId || baseSubj?.degreeId || 'btech')) || 'Undergraduate Program',
+      semester: Number(doc.semester || baseSubj?.semester || 1),
+      topic: String(doc.topic || baseSubj?.topics?.[0] || 'Core Syllabus Concepts'),
+      moduleName: String(doc.module || doc.topic || 'Core Syllabus Module'),
+      description: baseSubj?.description || doc.content || '',
+      topics: Array.isArray(baseSubj?.topics) ? baseSubj.topics : undefined,
+      credits: baseSubj?.credits
+    });
+  }
+
+  for (const doc of seededPdfNoteDocs as any[]) {
+    const url = String(doc.fileUrl || '');
+    const fileName = path.basename(url);
+    if (!/^seed-\d+\.pdf$/i.test(fileName) || seedTargetMeta.has(fileName)) continue;
+    const rawSubjId = String(doc.subjectId || '');
+    const baseSubj =
+      subjectById.get(rawSubjId) ||
+      Array.from(subjectById.values()).find((s: any) => rawSubjId.startsWith(`${s.id}-`));
+    seedTargetMeta.set(fileName, {
+      title: String(doc.title || `${baseSubj?.name || 'Academic'} Sample Study Notes`).replace(/\bMock\b/gi, 'Sample'),
+      subjectCode: baseSubj?.code || '',
+      subjectName: String(baseSubj?.name || doc.title || 'University Course'),
+      degreeLabel: degreeLabelById.get(String(doc.degree || baseSubj?.degreeId || 'btech')) || 'Undergraduate Program',
+      semester: Number(doc.semester || baseSubj?.semester || 1),
+      topic: String(doc.module || baseSubj?.topics?.[0] || 'Core Syllabus Concepts'),
+      moduleName: String(doc.module || 'Core Syllabus Module'),
+      description: baseSubj?.description || doc.description || '',
+      topics: Array.isArray(baseSubj?.topics) ? baseSubj.topics : undefined,
+      credits: baseSubj?.credits
+    });
+  }
+
+  let repairedCount = 0;
+  const seedFileSizeMap = new Map<string, string>();
+  for (const [fileName, meta] of seedTargetMeta.entries()) {
+    const targetPath = path.join(notesUploadDirectory, fileName);
+    let existingValid = false;
+    if (fs.existsSync(targetPath)) {
+      const existingBuf = fs.readFileSync(targetPath);
+      const check = await validatePdfBuffer(existingBuf);
+      if (check.valid) {
+        existingValid = true;
+        seedFileSizeMap.set(`/uploads/notes/${fileName}`, formatPdfByteSize(existingBuf.length));
+      }
+    }
+    if (!existingValid) {
+      const generatedBuf = await generateSampleAcademicPdf(meta);
+      fs.writeFileSync(targetPath, generatedBuf);
+      seedFileSizeMap.set(`/uploads/notes/${fileName}`, formatPdfByteSize(generatedBuf.length));
+      repairedCount += 1;
+    }
+  }
+
+  if (repairedCount > 0) {
+    console.log(`Repaired ${repairedCount} invalid/missing sample seed PDF files with valid multi-page documents.`);
+  }
+
+  // Synchronize accurate disk fileSize metadata cleanly without mutating user-uploaded or unrelated fields
+  await Promise.all([
+    ...(seededNoteDocs as any[])
+      .filter((doc) => {
+        const url = String(doc.downloadUrl || doc.fileUrl || '');
+        const realSize = seedFileSizeMap.get(url);
+        return Boolean(realSize) && doc.fileSize !== realSize;
+      })
+      .map((doc) => {
+        const url = String(doc.downloadUrl || doc.fileUrl || '');
+        return NoteModel.updateOne({ _id: doc._id }, { $set: { fileSize: seedFileSizeMap.get(url) } });
+      }),
+    ...(seededPdfNoteDocs as any[])
+      .filter((doc) => {
+        const url = String(doc.fileUrl || '');
+        const realSize = seedFileSizeMap.get(url);
+        return Boolean(realSize) && doc.fileSize !== realSize;
+      })
+      .map((doc) => {
+        const url = String(doc.fileUrl || '');
+        return PdfNoteModel.updateOne({ _id: doc._id }, { $set: { fileSize: seedFileSizeMap.get(url) } });
+      })
+  ]);
 }
 
 // In-Memory Database Stores initialized with multi-degree catalog
@@ -2305,9 +2430,11 @@ app.post('/api/admin/notes/upload', verifyAdminToken, handlePdfUploadMiddleware(
       if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
       return;
     }
-    if (!hasPdfMagicHeader(req.file.path)) {
+    const uploadedBuffer = fs.readFileSync(req.file.path);
+    const pdfCheck = await validatePdfBuffer(uploadedBuffer);
+    if (!pdfCheck.valid) {
       fs.unlinkSync(req.file.path);
-      return res.status(400).json({ error: 'Invalid PDF file content. File must begin with a valid %PDF- header.' });
+      return res.status(400).json({ error: `Invalid or corrupted PDF document: ${pdfCheck.error || 'Cannot parse PDF pages.'}` });
     }
     const { title, degree, degreeId, specialization, specializationId, semester, subjectId, module: noteModule, description } = req.body;
     const resolvedDegree = degreeId || degree;
@@ -2436,9 +2563,11 @@ app.post('/api/admin/pyqs/upload', verifyAdminToken, handlePdfUploadMiddleware(p
       if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
       return;
     }
-    if (!hasPdfMagicHeader(req.file.path)) {
+    const uploadedBuffer = fs.readFileSync(req.file.path);
+    const pdfCheck = await validatePdfBuffer(uploadedBuffer);
+    if (!pdfCheck.valid) {
       fs.unlinkSync(req.file.path);
-      return res.status(400).json({ error: 'Invalid PDF file content. Only authentic PDF files are accepted.' });
+      return res.status(400).json({ error: `Invalid or corrupted question paper PDF: ${pdfCheck.error || 'Only valid readable PDFs are accepted.'}` });
     }
 
     const { title, degreeId, degree, specializationId, semester, subjectId, examYear, examType } = req.body;
@@ -3838,8 +3967,9 @@ app.post('/api/ai/summarize-notes', aiRateLimiter, optionalSummarizePdfMiddlewar
 
     let pdfBuffer: Buffer | null = null;
     if (req.file?.buffer) {
-      if (req.file.buffer.subarray(0, 5).toString('utf8') !== '%PDF-') {
-        return res.status(400).json({ error: 'Invalid PDF file content. File must begin with a valid %PDF- header.' });
+      const pdfCheck = await validatePdfBuffer(req.file.buffer);
+      if (!pdfCheck.valid) {
+        return res.status(400).json({ error: `Invalid or unreadable PDF file: ${pdfCheck.error || 'Ensure the uploaded PDF has at least 1 valid page.'}` });
       }
       pdfBuffer = req.file.buffer;
     } else if (typeof noteUrl === 'string' && noteUrl.trim()) {
@@ -3851,10 +3981,12 @@ app.post('/api/ai/summarize-notes', aiRateLimiter, optionalSummarizePdfMiddlewar
       if (stats.size > MAX_SUMMARIZE_PDF_BYTES) {
         return res.status(400).json({ error: 'Referenced PDF exceeds the 20 MB AI analysis limit.' });
       }
-      if (!hasPdfMagicHeader(resolvedPath)) {
-        return res.status(400).json({ error: 'Referenced file is not a valid PDF document.' });
+      const candidateBuffer = fs.readFileSync(resolvedPath);
+      const pdfCheck = await validatePdfBuffer(candidateBuffer);
+      if (!pdfCheck.valid) {
+        return res.status(400).json({ error: `Referenced file is not a valid readable PDF: ${pdfCheck.error || 'Corrupted structure.'}` });
       }
-      pdfBuffer = fs.readFileSync(resolvedPath);
+      pdfBuffer = candidateBuffer;
     }
 
     const cleanNoteText = sanitizeAcademicText(noteText, 35000);

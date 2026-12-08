@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Download,
@@ -10,7 +10,10 @@ import {
   Check,
   ThumbsUp,
   BrainCircuit,
-  ExternalLink
+  ExternalLink,
+  AlertCircle,
+  Loader2,
+  RefreshCw
 } from 'lucide-react';
 import { Note } from '../types';
 
@@ -32,20 +35,77 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [copied, setCopied] = useState<boolean>(false);
   const [liked, setLiked] = useState<boolean>(false);
+  const [pdfStatus, setPdfStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [pdfError, setPdfError] = useState<string>('');
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
+
+  useEffect(() => {
+    setZoomLevel(100);
+    setCopied(false);
+    setLiked(false);
+    setPdfError('');
+
+    if (!note || note.fileType !== 'pdf' || !note.downloadUrl) {
+      setPdfStatus('ready');
+      return;
+    }
+
+    const controller = new AbortController();
+    setPdfStatus('loading');
+
+    fetch(note.downloadUrl, {
+      headers: { Range: 'bytes=0-1023' },
+      signal: controller.signal
+    })
+      .then(async (res) => {
+        if (!res.ok && res.status !== 206) {
+          throw new Error(`Document request returned HTTP ${res.status}.`);
+        }
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('text/html') || contentType.includes('application/json')) {
+          throw new Error('The requested PDF file is unavailable or returned a non-PDF response.');
+        }
+        const chunk = new Uint8Array(await res.arrayBuffer());
+        const signature = String.fromCharCode(...chunk.slice(0, 5));
+        if (chunk.length < 64 || signature !== '%PDF-') {
+          throw new Error('This file does not appear to be a valid readable PDF document.');
+        }
+        if (!controller.signal.aborted) {
+          setPdfStatus('ready');
+        }
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setPdfError(err instanceof Error ? err.message : 'Unable to load PDF preview.');
+        setPdfStatus('error');
+      });
+
+    return () => controller.abort();
+  }, [note?.id, note?.fileType, note?.downloadUrl, reloadNonce]);
 
   if (!note) return null;
 
-  const handleCopyText = () => {
-    navigator.clipboard.writeText(note.downloadUrl ? `${note.title} (${window.location.origin}${note.downloadUrl})` : note.content);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const pdfDownloadUrl = note.downloadUrl
+    ? `${note.downloadUrl}${note.downloadUrl.includes('?') ? '&' : '?'}download=1`
+    : undefined;
+
+  const handleCopyText = async () => {
+    const shareText = note.downloadUrl ? `${note.title} (${window.location.origin}${note.downloadUrl})` : note.content;
+    try {
+      await navigator.clipboard.writeText(shareText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard API unavailable in restricted contexts
+    }
   };
 
   const handleDownloadNote = () => {
-    if (note.fileType === 'pdf' && note.downloadUrl) {
+    if (note.fileType === 'pdf' && pdfDownloadUrl) {
       const element = document.createElement('a');
-      element.href = note.downloadUrl;
+      element.href = pdfDownloadUrl;
       element.download = `${note.title.replace(/\s+/g, '_')}.pdf`;
+      element.rel = 'noopener';
       document.body.appendChild(element);
       element.click();
       document.body.removeChild(element);
@@ -53,11 +113,13 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     }
     const element = document.createElement('a');
     const file = new Blob([note.content], { type: 'text/plain' });
-    element.href = URL.createObjectURL(file);
+    const objectUrl = URL.createObjectURL(file);
+    element.href = objectUrl;
     element.download = `${note.title.replace(/\s+/g, '_')}_Notes.txt`;
     document.body.appendChild(element);
     element.click();
     document.body.removeChild(element);
+    URL.revokeObjectURL(objectUrl);
   };
 
   return (
@@ -128,6 +190,19 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
               {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Share2 className="h-4 w-4" />}
             </button>
 
+            {note.fileType === 'pdf' && note.downloadUrl && (
+              <a
+                href={note.downloadUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="hidden sm:inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
+                title="Open PDF in New Tab"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Open Tab</span>
+              </a>
+            )}
+
             <button
               type="button"
               onClick={handleDownloadNote}
@@ -177,11 +252,63 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
             {note.fileType === 'pdf' && note.downloadUrl ? (
               <div className="flex flex-1 flex-col space-y-3">
-                <iframe
-                  title={note.title}
-                  src={`${note.downloadUrl}#zoom=${zoomLevel}`}
-                  className="min-h-[480px] w-full flex-1 rounded-xl border border-slate-200 bg-white dark:border-slate-700"
-                />
+                {pdfStatus === 'error' ? (
+                  <div className="flex min-h-[380px] flex-col items-center justify-center gap-3 rounded-xl border border-rose-200 bg-rose-50/70 p-6 text-center dark:border-rose-900 dark:bg-rose-950/30">
+                    <AlertCircle className="h-8 w-8 text-rose-600 dark:text-rose-400" />
+                    <div className="space-y-1">
+                      <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                        Unable to embed PDF preview in this browser view
+                      </h4>
+                      <p className="max-w-md text-xs text-slate-600 dark:text-slate-300">
+                        {pdfError || 'The document preview failed to initialize cleanly.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setReloadNonce((n) => n + 1)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" /> Retry Preview
+                      </button>
+                      <a
+                        href={note.downloadUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" /> Open PDF in New Tab
+                      </a>
+                      <a
+                        href={pdfDownloadUrl}
+                        download={`${note.title.replace(/\s+/g, '_')}.pdf`}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                      >
+                        <Download className="h-3.5 w-3.5" /> Download PDF
+                      </a>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="relative min-h-[480px] flex-1">
+                    {pdfStatus === 'loading' && (
+                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/90 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-300">
+                        <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
+                        <span>Validating and loading PDF document...</span>
+                      </div>
+                    )}
+                    <iframe
+                      key={`${note.id}-${zoomLevel}-${reloadNonce}`}
+                      title={note.title}
+                      src={`${note.downloadUrl}#zoom=${zoomLevel}&view=FitH`}
+                      onLoad={() => setPdfStatus((prev) => (prev === 'error' ? 'error' : 'ready'))}
+                      onError={() => {
+                        setPdfError('Browser PDF plugin could not render this frame.');
+                        setPdfStatus('error');
+                      }}
+                      className="min-h-[480px] h-full w-full rounded-xl border border-slate-200 bg-white dark:border-slate-700"
+                    />
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-slate-500 dark:text-slate-400">
                     Uploaded by {note.authorName}
@@ -196,7 +323,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                       Open PDF in New Tab <ExternalLink className="h-3.5 w-3.5" />
                     </a>
                     <a
-                      href={note.downloadUrl}
+                      href={pdfDownloadUrl}
                       download={`${note.title.replace(/\s+/g, '_')}.pdf`}
                       className="inline-flex items-center gap-1 font-bold text-emerald-700 hover:underline dark:text-emerald-400"
                     >
