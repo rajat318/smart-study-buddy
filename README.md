@@ -86,6 +86,8 @@ Configure these variables in `.env.local` (never commit secret values):
 | `GEMINI_FALLBACK_MODEL` | Fallback Gemini Flash model ID used on transient overload errors |
 | `MONGODB_URI` | MongoDB connection string |
 | `JWT_SECRET` | Cryptographically random secret used to sign and verify JWT tokens |
+| `PISTON_API_URL` | Piston execution API base URL (optional; defaults to `https://emkc.org/api/v2/piston`) |
+| `PISTON_API_KEY` | Optional authorization token for whitelisted or self-hosted Piston execution endpoints |
 | `APP_URL` | Application base URL (optional) |
 | `PORT` | Server HTTP port (defaults to `3000`) |
 
@@ -98,3 +100,4 @@ Configure these variables in `.env.local` (never commit secret values):
 - **Phase 6 (Notes, PYQs & Learning Resources):** Completed — Admin PDF/PYQ uploads, student viewers/filters, resource validation.
 - **Phase 7 (Gemini AI Integration & Optimization):** Implemented — centralized rate-limiting, timeouts, retry/backoff, prompt-injection boundary guards, structured validation, and PDF summarization. TypeScript checks (`npm run lint`) and production bundling (`npm run build`) pass.
 - **Phase 8 (Admin Panel & Centralized Management):** Completed — live MongoDB analytics dashboard, academic/roadmap/content CRUD with duplicate & linked-deletion guards, student suspend/activate enforcement, persistent audit logs, AI operational monitoring, and live student dashboard synchronization.
+- **Phase 9 (Coding Arena & Internship Hub Improvements):** Completed — hidden test case protection, coding progress dashboard & submission history, Piston execution validation/isolation with graceful `503` service notice, internship work-mode/paid/bookmark filters, 5-stage Kanban tracker (`Saved`, `Applied`, `Interview`, `Selected`, `Rejected`), sample vs verified labeling, Career Roadmap integration across all degrees, and Admin test-case & internship management.

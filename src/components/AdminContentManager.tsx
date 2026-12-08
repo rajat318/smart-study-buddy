@@ -9,7 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { InternshipCategory, InternshipOpportunity, InternshipSourcePlatform, Problem } from '../types';
+import { InternshipCategory, InternshipOpportunity, InternshipSourcePlatform, Problem, TestCase } from '../types';
 
 type ManagerTab = 'problems' | 'internships';
 
@@ -57,6 +57,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
   const [pConstraints, setPConstraints] = useState('');
   const [pHints, setPHints] = useState('');
   const [pTags, setPTags] = useState('');
+  const [pTestCases, setPTestCases] = useState<TestCase[]>([]);
 
   // Internship modal state
   const [isInternshipModalOpen, setIsInternshipModalOpen] = useState(false);
@@ -65,12 +66,17 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
   const [iCompany, setICompany] = useState('');
   const [iCategory, setICategory] = useState<InternshipCategory>('all');
   const [iLocation, setILocation] = useState('Remote');
-  const [iType, setIType] = useState('Remote');
+  const [iType, setIType] = useState('Internship');
+  const [iWorkMode, setIWorkMode] = useState<'Remote' | 'Hybrid' | 'On-site'>('Remote');
+  const [iIsPaid, setIIsPaid] = useState(true);
   const [iStipend, setIStipend] = useState('₹15,000/month');
   const [iDuration, setIDuration] = useState('3 Months');
-  const [iDeadline, setIDeadline] = useState('Open Rolling');
+  const [iDeadline, setIDeadline] = useState('2026-12-31');
   const [iApplyUrl, setIApplyUrl] = useState('https://');
   const [iPlatform, setIPlatform] = useState<InternshipSourcePlatform>('Direct Portal');
+  const [iEligibility, setIEligibility] = useState('');
+  const [iRequirements, setIRequirements] = useState('');
+  const [iIsSample, setIIsSample] = useState(false);
   const [iDesc, setIDesc] = useState('');
   const [iTags, setITags] = useState('');
 
@@ -120,6 +126,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     setPConstraints('1 <= n <= 10^5');
     setPHints('');
     setPTags('dsa, practice');
+    setPTestCases([{ id: `tc-${Date.now()}`, input: '', expectedOutput: '', isHidden: false }]);
     setIsProblemModalOpen(true);
   };
 
@@ -135,6 +142,11 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     setPConstraints((p.constraints || []).join('\n'));
     setPHints((p.hints || []).join('\n'));
     setPTags((p.tags || []).join(', '));
+    setPTestCases(
+      Array.isArray(p.testCases) && p.testCases.length > 0
+        ? p.testCases
+        : [{ id: `tc-${Date.now()}`, input: p.sampleInput || '', expectedOutput: p.sampleOutput || '', isHidden: false }]
+    );
     setIsProblemModalOpen(true);
   };
 
@@ -143,6 +155,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     setSubmitting(true);
     setError('');
     try {
+      const cleanedCases = pTestCases.filter((tc) => tc.input.trim() && tc.expectedOutput.trim());
       const payload = {
         title: pTitle.trim(),
         difficulty: pDifficulty,
@@ -154,6 +167,7 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
         constraints: pConstraints.split('\n').map((s) => s.trim()).filter(Boolean),
         hints: pHints.split('\n').map((s) => s.trim()).filter(Boolean),
         tags: pTags.split(',').map((s) => s.trim()).filter(Boolean),
+        testCases: cleanedCases.length > 0 ? cleanedCases : undefined,
       };
       const url = editingProblem ? `/api/admin/problems/${editingProblem.id}` : '/api/admin/problems';
       const method = editingProblem ? 'PUT' : 'POST';
@@ -177,12 +191,17 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     setICompany('');
     setICategory('all');
     setILocation('Remote');
-    setIType('Remote');
+    setIType('Internship');
+    setIWorkMode('Remote');
+    setIIsPaid(true);
     setIStipend('₹15,000/month');
     setIDuration('3 Months');
-    setIDeadline('Open Rolling');
+    setIDeadline('2026-12-31');
     setIApplyUrl('https://');
     setIPlatform('Direct Portal');
+    setIEligibility('');
+    setIRequirements('');
+    setIIsSample(false);
     setIDesc('');
     setITags('');
     setIsInternshipModalOpen(true);
@@ -195,11 +214,16 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
     setICategory(item.degreeCategory);
     setILocation(item.location);
     setIType(item.type);
+    setIWorkMode(item.workMode || 'Hybrid');
+    setIIsPaid(typeof item.isPaid === 'boolean' ? item.isPaid : !item.stipend.toLowerCase().includes('unpaid'));
     setIStipend(item.stipend);
     setIDuration(item.duration);
     setIDeadline(item.deadline);
     setIApplyUrl(item.applyUrl);
     setIPlatform(item.sourcePlatform);
+    setIEligibility(item.eligibility || '');
+    setIRequirements((item.requirements || []).join('\n'));
+    setIIsSample(Boolean(item.isSample));
     setIDesc(item.description);
     setITags((item.tags || []).join(', '));
     setIsInternshipModalOpen(true);
@@ -216,11 +240,16 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
         degreeCategory: iCategory,
         location: iLocation.trim(),
         type: iType.trim(),
+        workMode: iWorkMode,
+        isPaid: iIsPaid,
         stipend: iStipend.trim(),
         duration: iDuration.trim(),
         deadline: iDeadline.trim(),
         applyUrl: iApplyUrl.trim(),
         sourcePlatform: iPlatform,
+        eligibility: iEligibility.trim(),
+        requirements: iRequirements.split('\n').map((s) => s.trim()).filter(Boolean),
+        isSample: iIsSample,
         description: iDesc.trim(),
         tags: iTags.split(',').map((s) => s.trim()).filter(Boolean),
       };
@@ -633,6 +662,81 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Tags (comma separated)</label>
                 <input value={pTags} onChange={(e) => setPTags(e.target.value)} className="admin-input" />
               </div>
+
+              {/* Judge Test Cases Editor */}
+              <div className="space-y-2 border-t border-slate-200 dark:border-slate-800 pt-3">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Judge Test Cases ({pTestCases.length}) — Hidden cases are stripped from student GET APIs
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPTestCases((prev) => [
+                        ...prev,
+                        { id: `tc-${Date.now()}-${prev.length + 1}`, input: '', expectedOutput: '', isHidden: true },
+                      ])
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700"
+                  >
+                    + Add Test Case
+                  </button>
+                </div>
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {pTestCases.map((tc, idx) => (
+                    <div key={tc.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-600 dark:text-slate-300">Case {idx + 1}</span>
+                        <div className="flex items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(tc.isHidden)}
+                              onChange={(e) =>
+                                setPTestCases((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, isHidden: e.target.checked } : row))
+                                )
+                              }
+                            />
+                            <span>Hidden Judge Case</span>
+                          </label>
+                          {pTestCases.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setPTestCases((prev) => prev.filter((_, i) => i !== idx))}
+                              className="text-rose-600 font-semibold"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          placeholder="Stdin input"
+                          value={tc.input}
+                          onChange={(e) =>
+                            setPTestCases((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, input: e.target.value } : row))
+                            )
+                          }
+                          className="admin-input font-mono text-xs"
+                        />
+                        <input
+                          placeholder="Expected stdout"
+                          value={tc.expectedOutput}
+                          onChange={(e) =>
+                            setPTestCases((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, expectedOutput: e.target.value } : row))
+                            )
+                          }
+                          className="admin-input font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
@@ -710,7 +814,19 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                   <input required value={iLocation} onChange={(e) => setILocation(e.target.value)} className="admin-input" />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Work Mode / Type</label>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Work Mode</label>
+                  <select
+                    value={iWorkMode}
+                    onChange={(e) => setIWorkMode(e.target.value as 'Remote' | 'Hybrid' | 'On-site')}
+                    className="admin-input"
+                  >
+                    <option value="Remote">Remote</option>
+                    <option value="Hybrid">Hybrid</option>
+                    <option value="On-site">On-site</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Role Type</label>
                   <input required value={iType} onChange={(e) => setIType(e.target.value)} className="admin-input" />
                 </div>
                 <div>
@@ -722,13 +838,36 @@ export const AdminContentManager: React.FC<AdminContentManagerProps> = ({
                   <input required value={iDuration} onChange={(e) => setIDuration(e.target.value)} className="admin-input" />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Deadline</label>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Deadline (YYYY-MM-DD)</label>
                   <input required value={iDeadline} onChange={(e) => setIDeadline(e.target.value)} className="admin-input" />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Apply URL (https://...)</label>
                   <input required type="url" value={iApplyUrl} onChange={(e) => setIApplyUrl(e.target.value)} className="admin-input" />
                 </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-6 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={iIsPaid} onChange={(e) => setIIsPaid(e.target.checked)} />
+                  <span>Paid Stipend Opportunity</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={iIsSample} onChange={(e) => setIIsSample(e.target.checked)} />
+                  <span>Mark as Illustrative Sample Listing</span>
+                </label>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Eligibility Criteria</label>
+                <input
+                  value={iEligibility}
+                  onChange={(e) => setIEligibility(e.target.value)}
+                  placeholder="e.g. Pursuing B.Tech / BCA Sem 4-8 with Git portfolio"
+                  className="admin-input"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Requirements (one per line)</label>
+                <textarea rows={2} value={iRequirements} onChange={(e) => setIRequirements(e.target.value)} className="admin-input text-xs" />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Description</label>

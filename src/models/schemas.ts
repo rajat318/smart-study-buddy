@@ -490,9 +490,29 @@ export const InternshipOpportunitySchema = new Schema<IInternshipDocument>(
     description: { type: String, required: true },
     requirements: [{ type: String }],
     perks: [{ type: String }],
+    workMode: { type: String, enum: ['Remote', 'Hybrid', 'On-site'], default: 'Remote', index: true },
+    isPaid: { type: Boolean, default: true, index: true },
+    eligibility: { type: String, default: '' },
+    isSample: { type: Boolean, default: false, index: true },
     isFeatured: { type: Boolean, default: false }
   },
   { collection: 'internshipopportunities', timestamps: true, toJSON: normalizeJson }
+);
+
+export interface IInternshipBookmarkDocument extends Document {
+  id: string;
+  userId: string;
+  internshipId: string;
+  createdAt?: Date;
+}
+
+export const InternshipBookmarkSchema = new Schema<IInternshipBookmarkDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    userId: { type: String, required: true, index: true },
+    internshipId: { type: String, required: true, index: true }
+  },
+  { collection: 'internshipbookmarks', timestamps: true, toJSON: normalizeJson }
 );
 
 export interface IUserApplicationDocument extends Omit<ApplicationType, 'id'>, Document {
@@ -524,7 +544,7 @@ export const UserApplicationSchema = new Schema<IUserApplicationDocument>(
     appliedDate: { type: String, required: true },
     status: {
       type: String,
-      enum: ['Applied', 'Interviewing', 'Accepted', 'Rejected'],
+      enum: ['Saved', 'Applied', 'Interview', 'Selected', 'Rejected', 'Interviewing', 'Accepted'],
       default: 'Applied',
       index: true
     },
@@ -706,3 +726,7 @@ export const AdminAuditLogModel: Model<IAdminAuditLogDocument> =
 
 export const AiUsageLogModel: Model<IAiUsageLogDocument> =
   mongoose.models.AiUsageLog || mongoose.model<IAiUsageLogDocument>('AiUsageLog', AiUsageLogSchema);
+
+export const InternshipBookmarkModel: Model<IInternshipBookmarkDocument> =
+  mongoose.models.InternshipBookmark ||
+  mongoose.model<IInternshipBookmarkDocument>('InternshipBookmark', InternshipBookmarkSchema);

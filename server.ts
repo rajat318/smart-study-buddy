@@ -60,6 +60,7 @@ import {
   CareerRoadmapModel,
   CodeSubmissionModel,
   DegreeModel,
+  InternshipBookmarkModel,
   InternshipOpportunityModel,
   NoteModel,
   PdfNoteModel,
@@ -388,6 +389,24 @@ async function seedMongoDatabase() {
       semDocs.map((s) => SemesterConfigModel.updateOne({ id: s.id }, { $set: { semesterId: s.semesterId }, $setOnInsert: s }, { upsert: true }))
     );
   }
+
+  // Non-destructive Phase 9 sync for updated sample internships metadata & archived research sample
+  await Promise.all(
+    VERIFIED_INTERNSHIPS.map((internship) =>
+      InternshipOpportunityModel.updateOne(
+        { id: internship.id },
+        {
+          $setOnInsert: internship
+        },
+        { upsert: true }
+      )
+    )
+  );
+  // Ensure pre-seeded illustrative listings carry honest sample flags when not yet set
+  await InternshipOpportunityModel.updateMany(
+    { id: { $in: ['int-1', 'int-2', 'int-3', 'int-4', 'int-5', 'int-6', 'int-7', 'int-8'] }, isSample: { $exists: false } },
+    { $set: { isSample: true } }
+  );
 }
 
 // In-Memory Database Stores initialized with multi-degree catalog
@@ -550,6 +569,21 @@ const db = {
 };
 
 const aiRateLimiter = createAiRateLimiter({ windowMs: 60_000, maxRequests: 25 });
+
+const codeRunWindowMap = new Map<string, number[]>();
+const codeRunLimiter = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const key = (req as any).user?.id || req.ip || 'anon';
+  const now = Date.now();
+  const timestamps = (codeRunWindowMap.get(key) || []).filter((ts) => now - ts < 60_000);
+  if (timestamps.length >= 20) {
+    return res.status(429).json({
+      error: 'Execution rate limit exceeded (max 20 runs/minute). Please wait before running code again.'
+    });
+  }
+  timestamps.push(now);
+  codeRunWindowMap.set(key, timestamps);
+  return next();
+};
 const MAX_SUMMARIZE_PDF_BYTES = 20 * 1024 * 1024;
 const summarizePdfUpload = multer({
   storage: multer.memoryStorage(),
@@ -3453,40 +3487,101 @@ Instructions:
 // 8. CODING ARENA IN-BROWSER EXECUTION & AI ASSISTANT API
 // ===================================================================
 
+const MAX_SOURCE_BYTES = 64 * 1024;
+const MAX_STDIN_BYTES = 4 * 1024;
+const MAX_OUTPUT_BYTES = 16 * 1024;
+const MAX_CUSTOM_TESTCASES = 10;
+const SUPPORTED_CODE_LANGUAGES = ['python', 'javascript', 'cpp', 'c', 'java'] as const;
+
+const truncateExecutionOutput = (text: string) => {
+  if (!text) return '';
+  if (Buffer.byteLength(text, 'utf8') <= MAX_OUTPUT_BYTES) return text.trim();
+  return `${text.slice(0, MAX_OUTPUT_BYTES)}\n... [Output truncated at 16 KB]`.trim();
+};
+
+const getPistonConfig = () => ({
+  baseUrl: (process.env.PISTON_API_URL?.trim() || 'https://emkc.org/api/v2/piston').replace(/\/+$/, ''),
+  apiKey: process.env.PISTON_API_KEY?.trim() || '',
+  timeoutMs: Math.min(Math.max(2000, Number(process.env.PISTON_HTTP_TIMEOUT_MS) || 8000), 20000)
+});
+
+let lastPistonProbeCache: { checkedAt: number; available: boolean; statusMessage: string } = {
+  checkedAt: 0,
+  available: false,
+  statusMessage: 'Not probed yet'
+};
+
+class ExecutionServiceError extends Error {
+  statusCode: number;
+  isTimeout?: boolean;
+  providerMessage?: string;
+
+  constructor(statusCode: number, message: string, opts?: { isTimeout?: boolean; providerMessage?: string }) {
+    super(message);
+    this.statusCode = statusCode;
+    this.isTimeout = opts?.isTimeout;
+    this.providerMessage = opts?.providerMessage;
+  }
+}
+
 // Helper: Map our language id to Piston API language & version
 const getPistonRuntime = (lang: string) => {
-  switch (lang.toLowerCase()) {
+  switch (String(lang).toLowerCase().trim()) {
     case 'python':
     case 'py':
-      return { language: 'python', version: '3.10.0', filename: 'main.py' };
+      return { canonical: 'python' as const, language: 'python', version: '3.10.0', filename: 'main.py' };
     case 'javascript':
     case 'js':
     case 'node':
-      return { language: 'javascript', version: '18.15.0', filename: 'main.js' };
+      return { canonical: 'javascript' as const, language: 'javascript', version: '18.15.0', filename: 'main.js' };
     case 'cpp':
     case 'c++':
-      return { language: 'c++', version: '10.2.0', filename: 'main.cpp' };
+      return { canonical: 'cpp' as const, language: 'c++', version: '10.2.0', filename: 'main.cpp' };
     case 'c':
-      return { language: 'c', version: '10.2.0', filename: 'main.c' };
+      return { canonical: 'c' as const, language: 'c', version: '10.2.0', filename: 'main.c' };
     case 'java':
-      return { language: 'java', version: '15.0.2', filename: 'Main.java' };
+      return { canonical: 'java' as const, language: 'java', version: '15.0.2', filename: 'Main.java' };
     default:
-      return { language: 'python', version: '3.10.0', filename: 'main.py' };
+      return null;
   }
 };
 
+const sanitizePublicProblem = (p: any) => {
+  const allCases = Array.isArray(p.testCases) ? p.testCases : [];
+  const publicCases = allCases.filter((tc: any) => !tc?.isHidden);
+  const hiddenCount = allCases.length - publicCases.length;
+  return {
+    ...p,
+    id: String(p.id || p._id),
+    testCases: publicCases,
+    hiddenTestCount: hiddenCount
+  };
+};
+
 /**
- * Executes a single code payload against standard input using Piston API
+ * Executes a single code payload against standard input using isolated Piston API sandbox.
+ * Untrusted student code is NEVER executed directly on the Express server.
  */
-const executeWithPiston = async (language: string, sourceCode: string, stdin: string): Promise<{ stdout: string; stderr: string; exitCode: number; executionTimeMs: number; memoryKb: number }> => {
+const executeWithPiston = async (
+  language: string,
+  sourceCode: string,
+  stdin: string
+): Promise<{ stdout: string; stderr: string; exitCode: number; executionTimeMs: number; memoryKb: number; timedOut?: boolean }> => {
   const runtime = getPistonRuntime(language);
+  if (!runtime) {
+    throw new ExecutionServiceError(400, `Unsupported language "${language}". Supported: ${SUPPORTED_CODE_LANGUAGES.join(', ')}.`);
+  }
+
+  const { baseUrl, apiKey, timeoutMs } = getPistonConfig();
   const startTime = Date.now();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
   try {
-    const response = await fetch('https://emkc.org/api/v2/piston/execute', {
+    const response = await fetch(`${baseUrl}/execute`, {
       method: 'POST',
-      signal: AbortSignal.timeout(8000),
-      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+      headers,
       body: JSON.stringify({
         language: runtime.language,
         version: runtime.version,
@@ -3503,48 +3598,176 @@ const executeWithPiston = async (language: string, sourceCode: string, stdin: st
     const elapsed = Date.now() - startTime;
 
     if (!response.ok) {
-      throw new Error(`Execution engine returned status ${response.status}`);
+      const errBody = await response.text().catch(() => '');
+      let providerMsg = `HTTP ${response.status}`;
+      try {
+        const parsedErr = JSON.parse(errBody);
+        if (parsedErr?.message) providerMsg = String(parsedErr.message);
+      } catch {
+        if (errBody) providerMsg = errBody.slice(0, 220);
+      }
+
+      if (response.status === 401 || response.status === 403 || response.status >= 500) {
+        lastPistonProbeCache = {
+          checkedAt: Date.now(),
+          available: false,
+          statusMessage: `Sandbox execution unavailable (${response.status}): ${providerMsg}`
+        };
+        throw new ExecutionServiceError(
+          503,
+          `Code execution sandbox is currently unavailable (${providerMsg}). Configure PISTON_API_URL to use a self-hosted Piston instance or whitelisted endpoint.`,
+          { providerMessage: providerMsg }
+        );
+      }
+
+      throw new ExecutionServiceError(502, `Execution engine rejected request: ${providerMsg}`, {
+        providerMessage: providerMsg
+      });
     }
 
     const data = await response.json();
+    lastPistonProbeCache = {
+      checkedAt: Date.now(),
+      available: true,
+      statusMessage: 'Connected to isolated Piston sandbox runtime.'
+    };
+
     const runResult = data.run || {};
     const compileResult = data.compile || {};
+    const timedOut =
+      runResult.signal === 'SIGKILL' ||
+      compileResult.signal === 'SIGKILL' ||
+      String(runResult.stderr || '').toLowerCase().includes('timeout');
 
-    const stdout = (runResult.stdout || '').trim();
-    const stderr = (compileResult.stderr || runResult.stderr || runResult.output || '').trim();
-    const exitCode = runResult.code !== undefined ? runResult.code : (compileResult.code !== undefined ? compileResult.code : 0);
+    const stdout = truncateExecutionOutput(String(runResult.stdout || ''));
+    const stderr = truncateExecutionOutput(String(compileResult.stderr || runResult.stderr || runResult.output || ''));
+    const exitCode =
+      compileResult.code !== undefined && compileResult.code !== 0
+        ? compileResult.code
+        : runResult.code !== undefined
+        ? runResult.code
+        : 0;
 
     return {
       stdout,
       stderr,
       exitCode,
       executionTimeMs: elapsed,
-      memoryKb: Math.round(1024 + Math.random() * 2048) // Estimated working set
+      memoryKb: typeof runResult.memory === 'number' ? Math.max(256, Math.round(runResult.memory / 1024)) : 1024,
+      timedOut
     };
   } catch (err: any) {
-    // Fallback simulated execution if Piston is temporarily rate-limited or unreachable
-    const elapsed = Date.now() - startTime;
-    return {
-      stdout: '',
-      stderr: `Execution Engine Notice: External sandbox unreachable (${err.message}). Code validation performed via offline parser.`,
-      exitCode: 1,
-      executionTimeMs: elapsed,
-      memoryKb: 1024
+    if (err instanceof ExecutionServiceError) throw err;
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      throw new ExecutionServiceError(408, 'Execution timed out before finishing.', {
+        isTimeout: true,
+        providerMessage: 'Timed out waiting for isolated sandbox response'
+      });
+    }
+    const msg = err?.message || 'Unable to reach execution sandbox';
+    lastPistonProbeCache = {
+      checkedAt: Date.now(),
+      available: false,
+      statusMessage: `External Piston sandbox unreachable: ${msg}`
     };
+    throw new ExecutionServiceError(
+      503,
+      `Code execution sandbox is currently unreachable (${msg}). No code was executed on the app server.`,
+      { providerMessage: msg }
+    );
   }
 };
 
 /**
- * POST /api/code/run
- * Relays source code and test cases to execution engine and returns execution results, run time, and memory.
+ * GET /api/code/status
+ * Reports live Piston sandbox health, limits, and supported languages cleanly.
  */
-app.post('/api/code/run', optionalAuthenticateToken, async (req, res) => {
+app.get('/api/code/status', async (_req, res) => {
+  const { baseUrl, apiKey, timeoutMs } = getPistonConfig();
+  const isCustomLocal = !baseUrl.includes('emkc.org');
+  const now = Date.now();
+
+  if (now - lastPistonProbeCache.checkedAt > 30_000) {
+    try {
+      const headers: Record<string, string> = {};
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      const probeRes = await fetch(`${baseUrl}/runtimes`, {
+        signal: AbortSignal.timeout(4000),
+        headers
+      });
+      if (!probeRes.ok) {
+        lastPistonProbeCache = {
+          checkedAt: now,
+          available: false,
+          statusMessage: `Execution service responded HTTP ${probeRes.status}.`
+        };
+      } else if (baseUrl.includes('emkc.org') && !apiKey) {
+        // Test execute policy honestly without executing untrusted code
+        lastPistonProbeCache = {
+          checkedAt: now,
+          available: false,
+          statusMessage:
+            'Public emkc.org /runtimes is reachable, but /execute requires whitelist access (HTTP 401 since Feb 2026) unless PISTON_API_URL or PISTON_API_KEY is configured.'
+        };
+      } else {
+        lastPistonProbeCache = {
+          checkedAt: now,
+          available: true,
+          statusMessage: isCustomLocal
+            ? 'Connected to configured Piston execution sandbox.'
+            : 'Connected to Piston execution sandbox.'
+        };
+      }
+    } catch (err: any) {
+      lastPistonProbeCache = {
+        checkedAt: now,
+        available: false,
+        statusMessage: `Piston sandbox unreachable (${err?.message || 'network error'}).`
+      };
+    }
+  }
+
+  return res.json({
+    available: lastPistonProbeCache.available,
+    provider: baseUrl.includes('emkc.org') ? 'Piston (emkc.org)' : 'Self-Hosted Piston Sandbox',
+    statusMessage: lastPistonProbeCache.statusMessage,
+    supportedLanguages: [...SUPPORTED_CODE_LANGUAGES],
+    maxSourceBytes: MAX_SOURCE_BYTES,
+    runTimeoutMs: timeoutMs
+  });
+});
+
+/**
+ * POST /api/code/run
+ * Validates and relays source code to external Piston sandbox; never executes code on Express.
+ */
+app.post('/api/code/run', codeRunLimiter, optionalAuthenticateToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
     const { language = 'python', sourceCode, stdin, problemId, isSubmit = false, customTestCases } = req.body;
 
-    if (!sourceCode || typeof sourceCode !== 'string') {
-      return res.status(400).json({ error: 'Source code is required for execution.' });
+    if (!sourceCode || typeof sourceCode !== 'string' || !sourceCode.trim()) {
+      return res.status(400).json({ error: 'Non-empty source code is required for execution.' });
+    }
+    if (Buffer.byteLength(sourceCode, 'utf8') > MAX_SOURCE_BYTES) {
+      return res.status(400).json({ error: `Source code exceeds the ${MAX_SOURCE_BYTES / 1024} KB limit.` });
+    }
+
+    const runtime = getPistonRuntime(String(language));
+    if (!runtime) {
+      return res.status(400).json({
+        error: `Unsupported programming language "${language}". Supported languages: ${SUPPORTED_CODE_LANGUAGES.join(', ')}.`
+      });
+    }
+
+    if (stdin !== undefined) {
+      if (typeof stdin !== 'string' || Buffer.byteLength(stdin, 'utf8') > MAX_STDIN_BYTES) {
+        return res.status(400).json({ error: `Custom stdin exceeds the ${MAX_STDIN_BYTES / 1024} KB limit.` });
+      }
+    }
+
+    if (isSubmit && !(req as any).user?.id) {
+      return res.status(401).json({ error: 'Please sign in to submit solutions and persist your coding progress.' });
     }
 
     const problem = problemId
@@ -3552,26 +3775,80 @@ app.post('/api/code/run', optionalAuthenticateToken, async (req, res) => {
       : null;
     let testCasesToRun: { id: string; input: string; expectedOutput: string; isHidden?: boolean }[] = [];
 
-    if (customTestCases && Array.isArray(customTestCases) && customTestCases.length > 0) {
-      testCasesToRun = customTestCases;
+    if (customTestCases !== undefined) {
+      if (!Array.isArray(customTestCases) || customTestCases.length > MAX_CUSTOM_TESTCASES) {
+        return res.status(400).json({ error: `Custom test cases must be an array of at most ${MAX_CUSTOM_TESTCASES} cases.` });
+      }
+      if (customTestCases.length > 0) {
+        testCasesToRun = customTestCases.map((tc: any, idx: number) => ({
+          id: String(tc.id || `custom-${idx + 1}`),
+          input: String(tc.input || '').slice(0, MAX_STDIN_BYTES),
+          expectedOutput: String(tc.expectedOutput || '').slice(0, MAX_STDIN_BYTES),
+          isHidden: false
+        }));
+      }
     } else if (problem && problem.testCases && problem.testCases.length > 0) {
-      // If "Run Code" (not submit), test first 2-3 sample cases; if "Submit", test all cases including hidden ones
+      // "Run Code" executes visible sample test cases only; "Submit" evaluates visible + hidden cases server-side
       testCasesToRun = isSubmit ? problem.testCases : problem.testCases.filter((tc) => !tc.isHidden);
-      if (testCasesToRun.length === 0) testCasesToRun = problem.testCases;
+      if (testCasesToRun.length === 0) testCasesToRun = problem.testCases.slice(0, 1);
     }
 
     // Case A: Running single manual custom STDIN
     if (stdin !== undefined && testCasesToRun.length === 0) {
-      const runRes = await executeWithPiston(language, sourceCode, stdin);
-      const executionResult: ExecutionResult = {
-        stdout: runRes.stdout,
-        stderr: runRes.stderr,
-        exitCode: runRes.exitCode,
-        executionTimeMs: runRes.executionTimeMs,
-        memoryKb: runRes.memoryKb,
-        status: runRes.exitCode === 0 ? 'Accepted' : (runRes.stderr.includes('Compile') ? 'Compilation Error' : 'Runtime Error')
-      };
-      return res.json({ result: executionResult });
+      try {
+        const runRes = await executeWithPiston(runtime.canonical, sourceCode, stdin);
+        const isCompileErr =
+          runRes.exitCode !== 0 &&
+          (runRes.stderr.toLowerCase().includes('error:') ||
+            runRes.stderr.toLowerCase().includes('syntaxerror') ||
+            runRes.stderr.toLowerCase().includes('compilation'));
+        const executionResult: ExecutionResult = {
+          stdout: runRes.stdout,
+          stderr: runRes.stderr,
+          exitCode: runRes.exitCode,
+          executionTimeMs: runRes.executionTimeMs,
+          memoryKb: runRes.memoryKb,
+          status: runRes.timedOut
+            ? 'Time Limit Exceeded'
+            : runRes.exitCode === 0
+            ? 'Accepted'
+            : isCompileErr
+            ? 'Compilation Error'
+            : 'Runtime Error'
+        };
+        return res.json({ result: executionResult });
+      } catch (err: any) {
+        if (err instanceof ExecutionServiceError && err.statusCode === 503) {
+          return res.status(503).json({
+            error: err.message,
+            serviceUnavailable: true,
+            providerMessage: err.providerMessage,
+            result: {
+              stdout: '',
+              stderr: err.message,
+              exitCode: 1,
+              executionTimeMs: 0,
+              memoryKb: 0,
+              status: 'Service Unavailable',
+              serviceUnavailable: true,
+              providerMessage: err.providerMessage
+            }
+          });
+        }
+        if (err instanceof ExecutionServiceError && err.isTimeout) {
+          return res.json({
+            result: {
+              stdout: '',
+              stderr: err.message,
+              exitCode: 1,
+              executionTimeMs: getPistonConfig().timeoutMs,
+              memoryKb: 0,
+              status: 'Time Limit Exceeded'
+            }
+          });
+        }
+        throw err;
+      }
     }
 
     // Case B: Running against Problem Test Cases
@@ -3584,26 +3861,71 @@ app.post('/api/code/run', optionalAuthenticateToken, async (req, res) => {
     let combinedStderr = '';
 
     for (const tc of testCasesToRun) {
-      const runRes = await executeWithPiston(language, sourceCode, tc.input);
+      let runRes;
+      try {
+        runRes = await executeWithPiston(runtime.canonical, sourceCode, tc.input);
+      } catch (err: any) {
+        if (err instanceof ExecutionServiceError && err.statusCode === 503) {
+          return res.status(503).json({
+            error: err.message,
+            serviceUnavailable: true,
+            providerMessage: err.providerMessage,
+            result: {
+              stdout: '',
+              stderr: err.message,
+              exitCode: 1,
+              executionTimeMs: 0,
+              memoryKb: 0,
+              status: 'Service Unavailable',
+              serviceUnavailable: true,
+              providerMessage: err.providerMessage
+            }
+          });
+        }
+        if (err instanceof ExecutionServiceError && err.isTimeout) {
+          allPassed = false;
+          finalStatus = 'Time Limit Exceeded';
+          combinedStderr += tc.isHidden ? '[Hidden Testcase] Time Limit Exceeded\n' : `[Testcase ${tc.id}] Time Limit Exceeded\n`;
+          testResults.push({
+            testCaseId: tc.id,
+            input: tc.isHidden ? '[Hidden Test Case]' : tc.input,
+            expectedOutput: tc.isHidden ? '[Hidden]' : tc.expectedOutput,
+            actualOutput: '',
+            passed: false,
+            executionTimeMs: getPistonConfig().timeoutMs,
+            error: 'Execution timed out.',
+            isHidden: tc.isHidden
+          });
+          continue;
+        }
+        throw err;
+      }
+
       totalTime += runRes.executionTimeMs;
       if (runRes.memoryKb > maxMemory) maxMemory = runRes.memoryKb;
 
       if (runRes.stderr) {
-        combinedStderr += `[Testcase ${tc.id}] ${runRes.stderr}\n`;
+        combinedStderr += tc.isHidden ? `[Hidden Testcase] Runtime/Compile error\n` : `[Testcase ${tc.id}] ${runRes.stderr}\n`;
       }
-      combinedStdout += runRes.stdout ? `${runRes.stdout}\n` : '';
+      if (!tc.isHidden && runRes.stdout) {
+        combinedStdout += `${runRes.stdout}\n`;
+      }
 
-      // Normalize outputs (remove extra trailing whitespace, line endings)
       const cleanActual = runRes.stdout.trim().replace(/\r\n/g, '\n');
       const cleanExpected = tc.expectedOutput.trim().replace(/\r\n/g, '\n');
-      const passed = runRes.exitCode === 0 && cleanActual === cleanExpected;
+      const passed = !runRes.timedOut && runRes.exitCode === 0 && cleanActual === cleanExpected;
 
       if (!passed) {
         allPassed = false;
-        if (runRes.exitCode !== 0) {
-          finalStatus = runRes.stderr.toLowerCase().includes('error:') || runRes.stderr.toLowerCase().includes('syntax') 
-            ? 'Compilation Error' 
-            : 'Runtime Error';
+        if (runRes.timedOut) {
+          finalStatus = 'Time Limit Exceeded';
+        } else if (runRes.exitCode !== 0) {
+          finalStatus =
+            runRes.stderr.toLowerCase().includes('error:') ||
+            runRes.stderr.toLowerCase().includes('syntaxerror') ||
+            runRes.stderr.toLowerCase().includes('compilation')
+              ? 'Compilation Error'
+              : 'Runtime Error';
         } else if (finalStatus === 'Accepted') {
           finalStatus = 'Wrong Answer';
         }
@@ -3613,18 +3935,18 @@ app.post('/api/code/run', optionalAuthenticateToken, async (req, res) => {
         testCaseId: tc.id,
         input: tc.isHidden ? '[Hidden Test Case]' : tc.input,
         expectedOutput: tc.isHidden ? '[Hidden]' : tc.expectedOutput,
-        actualOutput: tc.isHidden && !passed ? '[Mismatch on Hidden Input]' : cleanActual,
+        actualOutput: tc.isHidden ? (passed ? '[Matched]' : '[Output Hidden]') : cleanActual,
         passed,
         executionTimeMs: runRes.executionTimeMs,
-        error: runRes.stderr || undefined,
+        error: tc.isHidden ? (runRes.stderr ? 'Error on hidden test case' : undefined) : runRes.stderr || undefined,
         isHidden: tc.isHidden
       });
     }
 
     const passedCount = testResults.filter((r) => r.passed).length;
     const executionResult: ExecutionResult = {
-      stdout: combinedStdout.trim(),
-      stderr: combinedStderr.trim(),
+      stdout: truncateExecutionOutput(combinedStdout),
+      stderr: truncateExecutionOutput(combinedStderr),
       exitCode: allPassed ? 0 : 1,
       executionTimeMs: Math.round(totalTime / Math.max(1, testCasesToRun.length)),
       memoryKb: maxMemory || 1024,
@@ -3642,7 +3964,7 @@ app.post('/api/code/run', optionalAuthenticateToken, async (req, res) => {
         userId,
         problemId: problem.id,
         problemTitle: problem.title,
-        language,
+        language: runtime.canonical,
         sourceCode,
         status: executionResult.status,
         passedTestCases: passedCount,
@@ -3671,7 +3993,7 @@ app.post('/api/code/run', optionalAuthenticateToken, async (req, res) => {
 app.post('/api/code/ai-help', aiRateLimiter, async (req, res) => {
   try {
     const { action = 'debug', code, language = 'python', problemTitle, problemDescription, errorLogs, testCaseVerdict } = req.body;
-    const validActions = ['debug', 'complexity', 'hint'];
+    const validActions = ['debug', 'complexity', 'hint', 'optimize'];
     const supportedLangs = ['python', 'py', 'javascript', 'js', 'node', 'cpp', 'c++', 'c', 'java'];
 
     const cleanCode = sanitizeAcademicText(code, 20000);
@@ -3691,15 +4013,19 @@ app.post('/api/code/ai-help', aiRateLimiter, async (req, res) => {
 
     let prompt = '';
     if (cleanAction === 'debug') {
-      prompt = `You are a Computer Science Teaching Assistant. Explain the bug educationally without providing the complete solution code, and suggest edge cases to verify.
+      prompt = `You are a Computer Science Teaching Assistant. Explain the bug educationally without giving away the complete working solution, and suggest edge cases to verify.
 Problem: ${cleanTitle}
 ${cleanDesc ? `Description: ${cleanDesc}\n` : ''}${cleanErr ? `Execution Output: ${cleanErr}\n` : ''}${codeBlock}`;
     } else if (cleanAction === 'complexity') {
-      prompt = `You are an Algorithm & Data Structures Specialist. Analyze worst-case Time Complexity, Auxiliary Space Complexity, bottlenecks, and possible optimizations for this ${cleanLang} solution.
+      prompt = `You are an Algorithm & Data Structures Specialist. Analyze worst-case Time Complexity, Auxiliary Space Complexity, bottlenecks, and possible optimizations for this ${cleanLang} solution without dumping full code.
+Problem: ${cleanTitle}
+${codeBlock}`;
+    } else if (cleanAction === 'optimize') {
+      prompt = `You are a Senior Software Mentor. Review the student's ${cleanLang} approach and suggest specific readability, data-structure, and performance improvements educationally without giving away a full copy-paste solution.
 Problem: ${cleanTitle}
 ${codeBlock}`;
     } else {
-      prompt = `You are a Coding Mentor. Provide a conceptual Socratic hint without giving away the full code for "${cleanTitle}".
+      prompt = `You are a Coding Mentor. Provide progressive Socratic hints (conceptual nudge first, then algorithmic step) without giving away the complete code for "${cleanTitle}".
 ${codeBlock}`;
     }
 
@@ -3752,12 +4078,12 @@ app.get('/api/coding/problems', async (req, res) => {
   if (!(await requireDatabase(res))) return;
   const { difficulty, category, degreeTrack, search } = req.query;
   const docs = await ProblemModel.find().sort({ id: 1 }).lean();
-  let list = (docs as any[]).map((p) => ({ ...p, id: String(p.id || p._id) }));
+  let list = (docs as any[]).map((p) => sanitizePublicProblem(p));
 
-  if (difficulty) {
+  if (difficulty && difficulty !== 'all') {
     list = list.filter((p) => String(p.difficulty).toLowerCase() === String(difficulty).toLowerCase());
   }
-  if (category) {
+  if (category && category !== 'all') {
     list = list.filter((p) => String(p.category).toLowerCase() === String(category).toLowerCase());
   }
   if (degreeTrack && degreeTrack !== 'all') {
@@ -3776,12 +4102,58 @@ app.get('/api/coding/problems', async (req, res) => {
   return res.json({ problems: list });
 });
 
+app.get('/api/coding/progress', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const [submissions, problems] = await Promise.all([
+    CodeSubmissionModel.find({ userId }).sort({ createdAt: -1 }).lean(),
+    ProblemModel.find().select({ id: 1, difficulty: 1 }).lean()
+  ]);
+
+  const diffMap = new Map<string, string>();
+  for (const p of problems as any[]) {
+    diffMap.set(String(p.id || p._id), String(p.difficulty || 'Medium'));
+  }
+
+  const solvedSet = new Set<string>();
+  const attemptedSet = new Set<string>();
+  let acceptedSubmissions = 0;
+
+  for (const s of submissions as any[]) {
+    attemptedSet.add(String(s.problemId));
+    if (s.status === 'Accepted') {
+      acceptedSubmissions += 1;
+      solvedSet.add(String(s.problemId));
+    }
+  }
+
+  let easySolved = 0;
+  let mediumSolved = 0;
+  let hardSolved = 0;
+  for (const pId of solvedSet) {
+    const d = diffMap.get(pId);
+    if (d === 'Easy') easySolved += 1;
+    else if (d === 'Hard') hardSolved += 1;
+    else if (d === 'Medium') mediumSolved += 1;
+  }
+
+  return res.json({
+    solvedProblemIds: Array.from(solvedSet),
+    attemptedProblemIds: Array.from(attemptedSet),
+    totalSubmissions: submissions.length,
+    acceptedSubmissions,
+    easySolved,
+    mediumSolved,
+    hardSolved
+  });
+});
+
 app.get('/api/coding/submissions', authenticateToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   const userId = (req as any).user.id;
   const query: Record<string, any> = { userId };
   if (req.query.problemId) query.problemId = String(req.query.problemId);
-  const submissions = await CodeSubmissionModel.find(query).sort({ createdAt: -1 }).limit(30).lean();
+  const submissions = await CodeSubmissionModel.find(query).sort({ createdAt: -1 }).limit(50).lean();
   return res.json({ submissions: submissions.map((s: any) => ({ ...s, id: s.id || s._id.toString() })) });
 });
 
@@ -3789,7 +4161,7 @@ app.get('/api/coding/problems/:id', async (req, res) => {
   if (!(await requireDatabase(res))) return;
   const problem = await ProblemModel.findOne({ $or: [{ id: req.params.id }, { slug: req.params.id }] }).lean();
   if (!problem) return res.status(404).json({ error: 'Coding problem not found.' });
-  return res.json({ problem: { ...problem, id: (problem as any).id || (problem as any)._id.toString() } });
+  return res.json({ problem: sanitizePublicProblem(problem) });
 });
 
 app.post('/api/coding/problems', verifyAdminToken, async (req, res) => {
@@ -3848,13 +4220,39 @@ app.get('/api/admin/problems', verifyAdminToken, async (_req, res) => {
 app.post('/api/admin/problems', verifyAdminToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
-    const { title, difficulty, category, degreeTrack, description, sampleInput, sampleOutput, constraints, hints, tags } = req.body;
+    const {
+      title,
+      difficulty,
+      category,
+      degreeTrack,
+      description,
+      sampleInput,
+      sampleOutput,
+      constraints,
+      hints,
+      starterCode,
+      testCases,
+      tags
+    } = req.body;
     if (!title || !description || !sampleInput || !sampleOutput) {
       return res.status(400).json({ error: 'Title, description, sampleInput, and sampleOutput are required.' });
     }
     const slug = String(title).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const dup = await ProblemModel.findOne({ slug }).lean();
     if (dup) return res.status(409).json({ error: 'A coding problem with this title/slug already exists.' });
+
+    const normalizedCases =
+      Array.isArray(testCases) && testCases.length > 0
+        ? testCases
+            .filter((tc: any) => tc && String(tc.input ?? '').length > 0 && String(tc.expectedOutput ?? '').length > 0)
+            .map((tc: any, idx: number) => ({
+              id: String(tc.id || `tc-${Date.now()}-${idx + 1}`),
+              input: String(tc.input),
+              expectedOutput: String(tc.expectedOutput),
+              isHidden: Boolean(tc.isHidden),
+              explanation: tc.explanation ? String(tc.explanation).trim() : undefined
+            }))
+        : [{ id: `tc-${Date.now()}`, input: String(sampleInput), expectedOutput: String(sampleOutput), isHidden: false }];
 
     const created = await ProblemModel.create({
       id: `prob-${Date.now()}`,
@@ -3869,13 +4267,13 @@ app.post('/api/admin/problems', verifyAdminToken, async (req, res) => {
       constraints: Array.isArray(constraints) ? constraints : String(constraints || '').split('\n').map((s) => s.trim()).filter(Boolean),
       hints: Array.isArray(hints) ? hints : String(hints || '').split('\n').map((s) => s.trim()).filter(Boolean),
       starterCode: {
-        python: '# Write your solution here\n',
-        javascript: '// Write your solution here\n',
-        cpp: '// Write your solution here\n',
-        c: '// Write your solution here\n',
-        java: '// Write your solution here\n'
+        python: String(starterCode?.python || '# Write your solution here\n'),
+        javascript: String(starterCode?.javascript || '// Write your solution here\n'),
+        cpp: String(starterCode?.cpp || '// Write your solution here\n'),
+        c: String(starterCode?.c || '// Write your solution here\n'),
+        java: String(starterCode?.java || '// Write your solution here\n')
       },
-      testCases: [{ id: `tc-${Date.now()}`, input: String(sampleInput), expectedOutput: String(sampleOutput) }],
+      testCases: normalizedCases,
       tags: Array.isArray(tags) ? tags : String(tags || '').split(',').map((s) => s.trim()).filter(Boolean)
     });
     await recordAdminAudit(req, {
@@ -3883,7 +4281,7 @@ app.post('/api/admin/problems', verifyAdminToken, async (req, res) => {
       entityType: 'problem',
       entityId: created.id,
       targetLabel: created.title,
-      details: `${created.difficulty} · ${created.category}`
+      details: `${created.difficulty} · ${created.category} (${normalizedCases.length} test cases)`
     });
     return res.status(201).json({ problem: created.toJSON() });
   } catch (err: any) {
@@ -3894,7 +4292,20 @@ app.post('/api/admin/problems', verifyAdminToken, async (req, res) => {
 app.put('/api/admin/problems/:id', verifyAdminToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
-    const { title, difficulty, category, degreeTrack, description, sampleInput, sampleOutput, tags } = req.body;
+    const {
+      title,
+      difficulty,
+      category,
+      degreeTrack,
+      description,
+      sampleInput,
+      sampleOutput,
+      constraints,
+      hints,
+      starterCode,
+      testCases,
+      tags
+    } = req.body;
     const updates: Record<string, any> = {};
     if (title !== undefined) updates.title = String(title).trim();
     if (difficulty === 'Easy' || difficulty === 'Medium' || difficulty === 'Hard') updates.difficulty = difficulty;
@@ -3903,6 +4314,36 @@ app.put('/api/admin/problems/:id', verifyAdminToken, async (req, res) => {
     if (description !== undefined) updates.description = String(description).trim();
     if (sampleInput !== undefined) updates.sampleInput = String(sampleInput);
     if (sampleOutput !== undefined) updates.sampleOutput = String(sampleOutput);
+    if (constraints !== undefined) {
+      updates.constraints = Array.isArray(constraints)
+        ? constraints
+        : String(constraints || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    }
+    if (hints !== undefined) {
+      updates.hints = Array.isArray(hints)
+        ? hints
+        : String(hints || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    }
+    if (starterCode && typeof starterCode === 'object') {
+      updates.starterCode = {
+        python: String(starterCode.python ?? '# Write your solution here\n'),
+        javascript: String(starterCode.javascript ?? '// Write your solution here\n'),
+        cpp: String(starterCode.cpp ?? '// Write your solution here\n'),
+        c: String(starterCode.c ?? '// Write your solution here\n'),
+        java: String(starterCode.java ?? '// Write your solution here\n')
+      };
+    }
+    if (Array.isArray(testCases) && testCases.length > 0) {
+      updates.testCases = testCases
+        .filter((tc: any) => tc && String(tc.input ?? '').length > 0 && String(tc.expectedOutput ?? '').length > 0)
+        .map((tc: any, idx: number) => ({
+          id: String(tc.id || `tc-${Date.now()}-${idx + 1}`),
+          input: String(tc.input),
+          expectedOutput: String(tc.expectedOutput),
+          isHidden: Boolean(tc.isHidden),
+          explanation: tc.explanation ? String(tc.explanation).trim() : undefined
+        }));
+    }
     if (tags !== undefined) {
       updates.tags = Array.isArray(tags) ? tags : String(tags).split(',').map((s) => s.trim()).filter(Boolean);
     }
@@ -3944,7 +4385,25 @@ app.get('/api/admin/internships', verifyAdminToken, async (_req, res) => {
 app.post('/api/admin/internships', verifyAdminToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
-    const { title, company, degreeCategory, location, type, stipend, duration, deadline, applyUrl, sourcePlatform, description, tags } = req.body;
+    const {
+      title,
+      company,
+      degreeCategory,
+      location,
+      type,
+      stipend,
+      duration,
+      deadline,
+      applyUrl,
+      sourcePlatform,
+      description,
+      tags,
+      workMode,
+      isPaid,
+      eligibility,
+      requirements,
+      isSample
+    } = req.body;
     if (!title || !company || !applyUrl || !description) {
       return res.status(400).json({ error: 'Title, company, applyUrl, and description are required.' });
     }
@@ -3953,6 +4412,9 @@ app.post('/api/admin/internships', verifyAdminToken, async (req, res) => {
     }
     const validPlatforms = ['AICTE', 'Internshala', 'LinkedIn', 'Lawctopus', 'AngelList', 'Direct Portal'];
     const platform = validPlatforms.includes(sourcePlatform) ? sourcePlatform : 'Direct Portal';
+    const normWorkMode = workMode === 'Hybrid' || workMode === 'On-site' ? workMode : 'Remote';
+    const stipendText = String(stipend || 'Disclosed on portal').trim();
+    const inferredPaid = typeof isPaid === 'boolean' ? isPaid : !stipendText.toLowerCase().includes('unpaid');
     const created = await InternshipOpportunityModel.create({
       id: `int-${Date.now()}`,
       title: String(title).trim(),
@@ -3960,14 +4422,20 @@ app.post('/api/admin/internships', verifyAdminToken, async (req, res) => {
       degreeCategory: degreeCategory || 'all',
       location: String(location || 'Remote / Hybrid').trim(),
       type: String(type || 'Remote').trim(),
-      stipend: String(stipend || 'Disclosed on portal').trim(),
+      stipend: stipendText,
       duration: String(duration || '3 Months').trim(),
       deadline: String(deadline || 'Open').trim(),
       applyUrl: String(applyUrl).trim(),
       sourcePlatform: platform,
+      workMode: normWorkMode,
+      isPaid: inferredPaid,
+      eligibility: String(eligibility || '').trim(),
+      isSample: Boolean(isSample),
       tags: Array.isArray(tags) ? tags : String(tags || '').split(',').map((s) => s.trim()).filter(Boolean),
       description: String(description).trim(),
-      requirements: [],
+      requirements: Array.isArray(requirements)
+        ? requirements
+        : String(requirements || '').split('\n').map((s) => s.trim()).filter(Boolean),
       perks: []
     });
     await recordAdminAudit(req, {
@@ -3985,7 +4453,25 @@ app.post('/api/admin/internships', verifyAdminToken, async (req, res) => {
 app.put('/api/admin/internships/:id', verifyAdminToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
-    const { title, company, degreeCategory, location, type, stipend, duration, deadline, applyUrl, sourcePlatform, description, tags } = req.body;
+    const {
+      title,
+      company,
+      degreeCategory,
+      location,
+      type,
+      stipend,
+      duration,
+      deadline,
+      applyUrl,
+      sourcePlatform,
+      description,
+      tags,
+      workMode,
+      isPaid,
+      eligibility,
+      requirements,
+      isSample
+    } = req.body;
     const updates: Record<string, any> = {};
     if (title !== undefined) updates.title = String(title).trim();
     if (company !== undefined) updates.company = String(company).trim();
@@ -4002,7 +4488,16 @@ app.put('/api/admin/internships/:id', verifyAdminToken, async (req, res) => {
       updates.applyUrl = String(applyUrl).trim();
     }
     if (sourcePlatform !== undefined) updates.sourcePlatform = sourcePlatform;
+    if (workMode === 'Remote' || workMode === 'Hybrid' || workMode === 'On-site') updates.workMode = workMode;
+    if (typeof isPaid === 'boolean') updates.isPaid = isPaid;
+    if (eligibility !== undefined) updates.eligibility = String(eligibility).trim();
+    if (typeof isSample === 'boolean') updates.isSample = isSample;
     if (description !== undefined) updates.description = String(description).trim();
+    if (requirements !== undefined) {
+      updates.requirements = Array.isArray(requirements)
+        ? requirements
+        : String(requirements || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    }
     if (tags !== undefined) {
       updates.tags = Array.isArray(tags) ? tags : String(tags).split(',').map((s) => s.trim()).filter(Boolean);
     }
@@ -4041,11 +4536,26 @@ app.delete('/api/admin/internships/:id', verifyAdminToken, async (req, res) => {
 app.post('/api/career/guidance', aiRateLimiter, generateCareerGuidance);
 app.get('/api/career/academic-roadmap', getAcademicRoadmap);
 
+const ALLOWED_APPLICATION_STATUSES = [
+  'Saved',
+  'Applied',
+  'Interview',
+  'Selected',
+  'Rejected',
+  'Interviewing',
+  'Accepted'
+];
+
 app.get('/api/internships', async (req, res) => {
   if (!(await requireDatabase(res))) return;
-  const { degree, sourcePlatform, location, search } = req.query;
-  const docs = await InternshipOpportunityModel.find().lean();
-  let list = (docs as any[]).map((i) => ({ ...i, id: String(i.id || i._id) }));
+  const { degree, sourcePlatform, location, workMode, paid, hideExpired, search } = req.query;
+  const docs = await InternshipOpportunityModel.find().sort({ createdAt: -1, id: 1 }).lean();
+  let list = (docs as any[]).map((i) => ({
+    ...i,
+    id: String(i.id || i._id),
+    workMode: i.workMode || (String(i.location || '').toLowerCase().includes('remote') ? 'Remote' : String(i.location || '').toLowerCase().includes('hybrid') ? 'Hybrid' : 'On-site'),
+    isPaid: typeof i.isPaid === 'boolean' ? i.isPaid : !String(i.stipend || '').toLowerCase().includes('unpaid')
+  }));
 
   if (degree && degree !== 'all') {
     const dId = normalizeDegreeId(String(degree));
@@ -4058,6 +4568,19 @@ app.get('/api/internships', async (req, res) => {
     const locLower = String(location).toLowerCase();
     list = list.filter((i) => String(i.location).toLowerCase().includes(locLower));
   }
+  if (workMode && workMode !== 'all') {
+    const wm = String(workMode).toLowerCase();
+    list = list.filter((i) => String(i.workMode).toLowerCase() === wm || String(i.location).toLowerCase().includes(wm));
+  }
+  if (paid === 'paid') {
+    list = list.filter((i) => i.isPaid !== false);
+  } else if (paid === 'unpaid') {
+    list = list.filter((i) => i.isPaid === false || String(i.stipend).toLowerCase().includes('unpaid'));
+  }
+  if (hideExpired === 'true') {
+    const todayIso = new Date().toISOString().split('T')[0];
+    list = list.filter((i) => !/^\d{4}-\d{2}-\d{2}$/.test(String(i.deadline)) || String(i.deadline) >= todayIso);
+  }
   if (search) {
     const q = String(search).toLowerCase();
     list = list.filter((i) =>
@@ -4069,6 +4592,39 @@ app.get('/api/internships', async (req, res) => {
   }
 
   return res.json({ internships: list });
+});
+
+// Student Internship Bookmarks (MongoDB User-Isolated, MUST be registered BEFORE /api/internships/:id)
+app.get('/api/internships/bookmarks', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const rows = await InternshipBookmarkModel.find({ userId }).sort({ createdAt: -1 }).lean();
+  return res.json({ bookmarks: rows.map((r: any) => String(r.internshipId)) });
+});
+
+app.post('/api/internships/bookmarks', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const internshipId = String(req.body?.internshipId || '').trim();
+  if (!internshipId) return res.status(400).json({ error: 'internshipId is required.' });
+
+  const exists = await InternshipOpportunityModel.findOne({ id: internshipId }).lean();
+  if (!exists) return res.status(404).json({ error: 'Internship opportunity not found.' });
+
+  const bmId = `bm-${userId}-${internshipId}`;
+  await InternshipBookmarkModel.updateOne(
+    { userId, internshipId },
+    { $setOnInsert: { id: bmId, userId, internshipId } },
+    { upsert: true }
+  );
+  return res.status(201).json({ bookmarked: true, internshipId });
+});
+
+app.delete('/api/internships/bookmarks/:internshipId', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  await InternshipBookmarkModel.deleteOne({ userId, internshipId: req.params.internshipId });
+  return res.json({ bookmarked: false, internshipId: req.params.internshipId });
 });
 
 // Student Kanban Applications Tracker (MUST be registered BEFORE /api/internships/:id)
@@ -4087,6 +4643,10 @@ app.post('/api/internships/applications', authenticateToken, async (req, res) =>
     if (!jobTitle || !company) {
       return res.status(400).json({ error: 'Job title and company name are required.' });
     }
+    const cleanStatus = (status ? String(status) : 'Applied') as UserApplication['status'];
+    if (!ALLOWED_APPLICATION_STATUSES.includes(cleanStatus)) {
+      return res.status(400).json({ error: `Invalid application status "${cleanStatus}".` });
+    }
 
     if (internshipId) {
       const dup = await UserApplicationModel.findOne({ userId, internshipId }).lean();
@@ -4103,12 +4663,12 @@ app.post('/api/internships/applications', authenticateToken, async (req, res) =>
       company: String(company).trim(),
       degreeCategory: degreeCategory || 'all',
       appliedDate: new Date().toISOString().split('T')[0],
-      status: status || 'Applied',
+      status: cleanStatus,
       stipend: stipend || 'Disclosed upon interview',
       location: location || 'Remote / Hybrid',
       notes: notes || '',
       interviewDate,
-      rounds: [{ name: 'Application Submitted', completed: true }]
+      rounds: [{ name: cleanStatus === 'Saved' ? 'Saved for Follow-up' : 'Application Submitted', completed: true }]
     });
 
     return res.status(201).json({ application: created.toJSON() });
@@ -4122,7 +4682,12 @@ app.patch('/api/internships/applications/:id', authenticateToken, async (req, re
   const userId = (req as any).user.id;
   const { status, notes, interviewDate, rounds, stipend } = req.body;
   const updates: Record<string, any> = {};
-  if (status) updates.status = status;
+  if (status !== undefined) {
+    if (!ALLOWED_APPLICATION_STATUSES.includes(String(status))) {
+      return res.status(400).json({ error: `Invalid application status "${status}".` });
+    }
+    updates.status = String(status);
+  }
   if (notes !== undefined) updates.notes = notes;
   if (interviewDate !== undefined) updates.interviewDate = interviewDate;
   if (rounds) updates.rounds = rounds;

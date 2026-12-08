@@ -36,7 +36,6 @@ import { TodoTracker } from './components/TodoTracker';
 import { CareerRoadmaps } from './components/CareerRoadmaps';
 import { CodingArena } from './components/CodingArena';
 import { UniversalInternshipHub } from './components/UniversalInternshipHub';
-import { InternshipGuidanceHub } from './components/InternshipGuidanceHub';
 import { AdminPanel } from './components/AdminPanel';
 import { StudentResources } from './components/StudentResources';
 import { NotesHub } from './components/NotesHub';
@@ -94,6 +93,8 @@ export default function App({ adminOnly = false }: AppProps) {
   const [selectedSpecialization, setSelectedSpecialization] = useState<Specialization>(initialAcademic.specialization);
   const [activeSemester, setActiveSemester] = useState<number>(initialAcademic.semester);
   const [isDegreeSelectorOpen, setIsDegreeSelectorOpen] = useState<boolean>(false);
+
+  const [initialCodingProblemId, setInitialCodingProblemId] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<string>(adminOnly ? 'admin' : 'curriculum');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -521,13 +522,14 @@ export default function App({ adminOnly = false }: AppProps) {
           {activeTab === 'coding-arena' && (
             <CodingArena
               selectedDegree={selectedDegree}
+              initialProblemId={initialCodingProblemId}
               onOpenAiTutor={() => setIsAiTutorOpen(true)}
             />
           )}
 
-          {/* TAB 3: AI-Powered Internship Guidance & Academic Roadmap System */}
+          {/* TAB 3: Universal Internship Directory, Bookmarks, Kanban Tracker & AI Advisor */}
           {activeTab === 'internship-hub' && (
-            <InternshipGuidanceHub
+            <UniversalInternshipHub
               selectedDegree={selectedDegree}
               onOpenAiTutor={() => setIsAiTutorOpen(true)}
             />
@@ -682,7 +684,17 @@ export default function App({ adminOnly = false }: AppProps) {
           )}
 
           {/* TAB 7: Career Roadmaps */}
-          {activeTab === 'roadmaps' && <CareerRoadmaps roadmaps={roadmaps} />}
+          {activeTab === 'roadmaps' && (
+            <CareerRoadmaps
+              roadmaps={roadmaps}
+              selectedDegree={selectedDegree}
+              onOpenCodingProblem={(probId) => {
+                setInitialCodingProblemId(probId);
+                setActiveTab('coding-arena');
+              }}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+            />
+          )}
 
           {/* TAB 8: AI Study Schedule */}
           {activeTab === 'study-plan' && (

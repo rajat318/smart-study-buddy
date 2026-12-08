@@ -1,44 +1,45 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Briefcase, 
-  Compass, 
-  CheckSquare, 
-  Sparkles, 
-  Search, 
-  ExternalLink, 
-  Plus, 
-  Calendar, 
-  MapPin, 
-  DollarSign, 
-  Building2, 
-  Scale, 
-  Palette, 
-  Cpu, 
-  Code, 
-  Copy, 
-  Check, 
-  Trash2, 
-  ChevronRight, 
-  Clock, 
-  Filter, 
-  Download,
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+  Briefcase,
+  Compass,
+  CheckSquare,
+  Sparkles,
+  Search,
+  ExternalLink,
+  Plus,
+  Calendar,
+  MapPin,
+  DollarSign,
+  Building2,
+  Scale,
+  Palette,
+  Cpu,
+  Code,
+  Check,
+  Trash2,
+  Clock,
   AlertCircle,
+  Copy,
+  Download,
   FileText,
-  Mail
+  Mail,
+  Bookmark,
+  Eye,
+  X
 } from 'lucide-react';
-import { 
-  InternshipOpportunity, 
-  UserApplication, 
-  InternshipCategory, 
-  ApplicationStatus, 
-  Degree, 
-  CoverLetterResponse 
+import {
+  InternshipOpportunity,
+  UserApplication,
+  InternshipCategory,
+  ApplicationStatus,
+  Degree,
+  CoverLetterResponse
 } from '../types';
-import { 
-  VERIFIED_INTERNSHIPS, 
-  INITIAL_USER_APPLICATIONS, 
-  DEGREE_CAREER_PLAYBOOKS 
+import {
+  VERIFIED_INTERNSHIPS,
+  DEGREE_CAREER_PLAYBOOKS
 } from '../data/internshipData';
+import { InternshipGuidanceHub } from './InternshipGuidanceHub';
 
 interface UniversalInternshipHubProps {
   selectedDegree: Degree;
@@ -50,7 +51,7 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
   onOpenAiTutor
 }) => {
   // Navigation Sub-Tabs
-  const [hubTab, setHubTab] = useState<'directory' | 'tracker' | 'playbooks' | 'ai-cover-letter'>('directory');
+  const [hubTab, setHubTab] = useState<'directory' | 'tracker' | 'ai-advisor' | 'playbooks' | 'ai-cover-letter'>('directory');
   const [degreeFilter, setDegreeFilter] = useState<InternshipCategory>(
     (selectedDegree.id === 'btech' || selectedDegree.id === 'bca' || selectedDegree.id === 'law' || selectedDegree.id === 'multimedia')
       ? selectedDegree.id
@@ -59,19 +60,27 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
 
   // Directory State
   const [internships, setInternships] = useState<InternshipOpportunity[]>(VERIFIED_INTERNSHIPS);
+  const [loadingDirectory, setLoadingDirectory] = useState<boolean>(true);
+  const [directoryError, setDirectoryError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [platformFilter, setPlatformFilter] = useState<string>('all');
-  const [locationFilter, setLocationFilter] = useState<string>('all');
+  const [workModeFilter, setWorkModeFilter] = useState<string>('all');
+  const [paidFilter, setPaidFilter] = useState<'all' | 'paid' | 'unpaid'>('all');
+  const [bookmarkedOnly, setBookmarkedOnly] = useState<boolean>(false);
+  const [hideExpired, setHideExpired] = useState<boolean>(false);
+  const [bookmarks, setBookmarks] = useState<string[]>([]);
+  const [selectedInternship, setSelectedInternship] = useState<InternshipOpportunity | null>(null);
+  const [trackerFeedback, setTrackerFeedback] = useState<string>('');
 
   // Kanban Application Tracker State
-  const [applications, setApplications] = useState<UserApplication[]>(INITIAL_USER_APPLICATIONS);
+  const [applications, setApplications] = useState<UserApplication[]>([]);
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
   const [newAppForm, setNewAppForm] = useState({
     jobTitle: '',
     company: '',
     stipend: '',
     location: '',
-    status: 'Applied' as ApplicationStatus,
+    status: 'Saved' as ApplicationStatus,
     notes: '',
     interviewDate: ''
   });
@@ -89,87 +98,147 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
   const [generatedLetter, setGeneratedLetter] = useState<CoverLetterResponse | null>(null);
   const [copiedSection, setCopiedSection] = useState<'email' | 'letter' | null>(null);
 
-  const getAuthHeaders = (): Record<string, string> => {
+  const getAuthHeaders = useCallback((): Record<string, string> => {
     try {
       const token = JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || '';
       return token ? { Authorization: `Bearer ${token}` } : {};
     } catch {
       return {};
     }
-  };
+  }, []);
 
-  // Fetch backend data
   useEffect(() => {
+    setLoadingDirectory(true);
+    setDirectoryError('');
     fetch('/api/internships')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.internships && Array.isArray(data.internships)) {
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load internships.');
+        if (Array.isArray(data.internships)) {
           setInternships(data.internships);
         }
       })
-      .catch((err) => console.log('Using local internships:', err));
+      .catch((err: unknown) => {
+        setDirectoryError(err instanceof Error ? err.message : 'Unable to reach server; showing cached sample listings.');
+      })
+      .finally(() => setLoadingDirectory(false));
 
     const authHeaders = getAuthHeaders();
     if (!authHeaders.Authorization) {
       setApplications([]);
+      setBookmarks([]);
       return;
     }
 
-    fetch('/api/internships/applications', { headers: authHeaders })
-      .then((res) => (res.ok ? res.json() : { applications: [] }))
-      .then((data) => {
-        if (data.applications && Array.isArray(data.applications)) {
-          setApplications(data.applications);
-        }
+    Promise.all([
+      fetch('/api/internships/applications', { headers: authHeaders }).then((r) => (r.ok ? r.json() : { applications: [] })),
+      fetch('/api/internships/bookmarks', { headers: authHeaders }).then((r) => (r.ok ? r.json() : { bookmarks: [] }))
+    ])
+      .then(([appData, bmData]) => {
+        if (Array.isArray(appData?.applications)) setApplications(appData.applications);
+        if (Array.isArray(bmData?.bookmarks)) setBookmarks(bmData.bookmarks);
       })
       .catch(() => {});
-  }, []);
+  }, [getAuthHeaders]);
 
-  // Sync degreeFilter with selectedDegree if valid
   useEffect(() => {
     if (selectedDegree.id === 'btech' || selectedDegree.id === 'bca' || selectedDegree.id === 'law' || selectedDegree.id === 'multimedia') {
       setDegreeFilter(selectedDegree.id as InternshipCategory);
     }
   }, [selectedDegree.id]);
 
+  const todayIso = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const isInternshipExpired = (deadline: string) => /^\d{4}-\d{2}-\d{2}$/.test(deadline) && deadline < todayIso;
+
+  const normalizeTrackerStatus = (status: ApplicationStatus): 'Saved' | 'Applied' | 'Interview' | 'Selected' | 'Rejected' => {
+    if (status === 'Interviewing') return 'Interview';
+    if (status === 'Accepted') return 'Selected';
+    if (status === 'Saved' || status === 'Applied' || status === 'Interview' || status === 'Selected' || status === 'Rejected') {
+      return status;
+    }
+    return 'Applied';
+  };
+
   // Filtered Internships
   const filteredInternships = internships.filter((item) => {
     const matchesDegree = degreeFilter === 'all' || item.degreeCategory === 'all' || item.degreeCategory === degreeFilter;
     const matchesPlatform = platformFilter === 'all' || item.sourcePlatform.toLowerCase() === platformFilter.toLowerCase();
-    const matchesSearch = item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.company.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.tags.some((t) => t.toLowerCase().includes(searchQuery.toLowerCase()));
-    const matchesLocation = locationFilter === 'all' || item.location.toLowerCase().includes(locationFilter.toLowerCase());
-    return matchesDegree && matchesPlatform && matchesSearch && matchesLocation;
+    const itemMode =
+      item.workMode ||
+      (item.location.toLowerCase().includes('remote')
+        ? 'Remote'
+        : item.location.toLowerCase().includes('hybrid')
+        ? 'Hybrid'
+        : 'On-site');
+    const matchesWorkMode =
+      workModeFilter === 'all' ||
+      itemMode.toLowerCase() === workModeFilter.toLowerCase() ||
+      item.location.toLowerCase().includes(workModeFilter.toLowerCase());
+    const itemIsPaid = typeof item.isPaid === 'boolean' ? item.isPaid : !item.stipend.toLowerCase().includes('unpaid');
+    const matchesPaid =
+      paidFilter === 'all' || (paidFilter === 'paid' && itemIsPaid) || (paidFilter === 'unpaid' && !itemIsPaid);
+    const matchesBookmark = !bookmarkedOnly || bookmarks.includes(item.id);
+    const matchesExpired = !hideExpired || !isInternshipExpired(item.deadline);
+
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      item.title.toLowerCase().includes(q) ||
+      item.company.toLowerCase().includes(q) ||
+      item.description.toLowerCase().includes(q) ||
+      item.tags.some((t) => t.toLowerCase().includes(q));
+
+    return matchesDegree && matchesPlatform && matchesWorkMode && matchesPaid && matchesBookmark && matchesExpired && matchesSearch;
   });
+
+  const handleToggleBookmark = async (internshipId: string) => {
+    const authHeaders = getAuthHeaders();
+    if (!authHeaders.Authorization) {
+      setTrackerFeedback('Please sign in to save bookmarks to your account.');
+      return;
+    }
+    const isBookmarked = bookmarks.includes(internshipId);
+    setBookmarks((prev) => (isBookmarked ? prev.filter((id) => id !== internshipId) : [internshipId, ...prev]));
+    try {
+      const res = isBookmarked
+        ? await fetch(`/api/internships/bookmarks/${internshipId}`, { method: 'DELETE', headers: authHeaders })
+        : await fetch('/api/internships/bookmarks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({ internshipId })
+          });
+      if (!res.ok) throw new Error('Failed to sync bookmark');
+    } catch {
+      setBookmarks((prev) => (isBookmarked ? [internshipId, ...prev] : prev.filter((id) => id !== internshipId)));
+    }
+  };
 
   // Add Application to Kanban
   const handleAddApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAppForm.jobTitle || !newAppForm.company) return;
+    const authHeaders = getAuthHeaders();
+    if (!authHeaders.Authorization) {
+      setTrackerFeedback('Please sign in to persist applications in your Kanban tracker.');
+      return;
+    }
 
     try {
       const res = await fetch('/api/internships/applications', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           ...newAppForm,
           degreeCategory: degreeFilter
         })
       });
       const data = await res.json();
+      if (!res.ok) {
+        setTrackerFeedback(data.error || 'Could not save application.');
+        return;
+      }
       if (data.application) {
         setApplications([data.application, ...applications]);
-      } else {
-        const localApp: UserApplication = {
-          id: `app-${Date.now()}`,
-          userId: 'u-student-1',
-          ...newAppForm,
-          degreeCategory: degreeFilter,
-          appliedDate: new Date().toISOString().split('T')[0]
-        };
-        setApplications([localApp, ...applications]);
       }
       setIsAddModalOpen(false);
       setNewAppForm({
@@ -177,7 +246,7 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
         company: '',
         stipend: '',
         location: '',
-        status: 'Applied',
+        status: 'Saved',
         notes: '',
         interviewDate: ''
       });
@@ -188,7 +257,7 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
 
   // Move application between Kanban stages
   const handleUpdateStatus = async (appId: string, newStatus: ApplicationStatus) => {
-    setApplications(applications.map((a) => a.id === appId ? { ...a, status: newStatus } : a));
+    setApplications(applications.map((a) => (a.id === appId ? { ...a, status: newStatus } : a)));
     try {
       await fetch(`/api/internships/applications/${appId}`, {
         method: 'PATCH',
@@ -213,31 +282,38 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
     }
   };
 
-  // Add from Directory to Tracker
-  const handleTrackFromDirectory = async (internship: InternshipOpportunity) => {
-    const newApp: UserApplication = {
-      id: `app-${Date.now()}`,
-      userId: 'u-student-1',
-      internshipId: internship.id,
-      jobTitle: internship.title,
-      company: internship.company,
-      degreeCategory: internship.degreeCategory,
-      appliedDate: new Date().toISOString().split('T')[0],
-      status: 'Applied',
-      stipend: internship.stipend,
-      location: internship.location,
-      notes: `Applied through verified portal (${internship.sourcePlatform}).`
-    };
-
-    setApplications([newApp, ...applications]);
-    setHubTab('tracker');
-
+  // Add from Directory to Tracker (manual tracking only; never auto-submits externally)
+  const handleTrackFromDirectory = async (internship: InternshipOpportunity, initialStatus: ApplicationStatus = 'Saved') => {
+    const authHeaders = getAuthHeaders();
+    if (!authHeaders.Authorization) {
+      setTrackerFeedback('Please sign in to save and track internship applications.');
+      return;
+    }
     try {
-      await fetch('/api/internships/applications', {
+      const res = await fetch('/api/internships/applications', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify(newApp)
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          internshipId: internship.id,
+          jobTitle: internship.title,
+          company: internship.company,
+          degreeCategory: internship.degreeCategory,
+          status: initialStatus,
+          stipend: internship.stipend,
+          location: internship.location,
+          notes: `Tracked via ${internship.sourcePlatform}. External application submitted directly by student.`
+        })
       });
+      const data = await res.json();
+      if (!res.ok) {
+        setTrackerFeedback(data.error || 'Could not add internship to tracker.');
+        return;
+      }
+      if (data.application) {
+        setApplications((prev) => [data.application, ...prev]);
+        setTrackerFeedback(`Added "${internship.title}" to your ${initialStatus} tracker.`);
+        setHubTab('tracker');
+      }
     } catch (err) {
       console.error(err);
     }
@@ -389,6 +465,18 @@ ${generatedLetter.keyHighlights.map((h) => `- ${h}`).join('\n')}
             </button>
 
             <button
+              onClick={() => setHubTab('ai-advisor')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 ${
+                hubTab === 'ai-advisor'
+                  ? 'bg-white text-indigo-950 shadow-md'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>AI Career Advisor</span>
+            </button>
+
+            <button
               onClick={() => setHubTab('playbooks')}
               className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 ${
                 hubTab === 'playbooks'
@@ -457,174 +545,267 @@ ${generatedLetter.keyHighlights.map((h) => `- ${h}`).join('\n')}
       </div>
 
       {/* ======================================================== */}
-      {/* 1. VERIFIED INTERNSHIP DIRECTORY TAB                     */}
+      {/* 1. INTERNSHIP DIRECTORY TAB                              */}
       {/* ======================================================== */}
       {hubTab === 'directory' && (
         <div className="space-y-4">
-          
-          {/* Search & Filters Bar */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="relative">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search roles, skills (e.g. ROS 2, Due Diligence, Maya)..."
-                className="w-full pl-10 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-              />
+          {directoryError && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+              {directoryError}
             </div>
+          )}
 
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-slate-500">Source:</span>
+          {trackerFeedback && (
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
+              <span>{trackerFeedback}</span>
+              <button onClick={() => setTrackerFeedback('')} className="font-bold underline">Dismiss</button>
+            </div>
+          )}
+
+          {/* Search & Filters Bar */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-2xs space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="relative">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search title, company, or skills..."
+                  className="w-full pl-10 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                />
+              </div>
+
+              <select
+                value={workModeFilter}
+                onChange={(e) => setWorkModeFilter(e.target.value)}
+                className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
+              >
+                <option value="all">All Work Modes</option>
+                <option value="Remote">Remote</option>
+                <option value="Hybrid">Hybrid</option>
+                <option value="On-site">On-site</option>
+              </select>
+
+              <select
+                value={paidFilter}
+                onChange={(e) => setPaidFilter(e.target.value as 'all' | 'paid' | 'unpaid')}
+                className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
+              >
+                <option value="all">Paid & Unpaid</option>
+                <option value="paid">Paid Stipend</option>
+                <option value="unpaid">Unpaid / Academic Credit</option>
+              </select>
+
               <select
                 value={platformFilter}
                 onChange={(e) => setPlatformFilter(e.target.value)}
-                className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
               >
-                <option value="all">All Verified Portals</option>
-                <option value="aicte">AICTE Government Portal</option>
+                <option value="all">All Portals</option>
+                <option value="aicte">AICTE Portal</option>
                 <option value="internshala">Internshala</option>
-                <option value="lawctopus">Lawctopus (Legal)</option>
+                <option value="lawctopus">Lawctopus</option>
                 <option value="angellist">AngelList / Wellfound</option>
                 <option value="linkedin">LinkedIn Jobs</option>
+                <option value="direct portal">Direct Portal</option>
               </select>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-slate-500">Mode:</span>
-              <select
-                value={locationFilter}
-                onChange={(e) => setLocationFilter(e.target.value)}
-                className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                <option value="all">All Locations</option>
-                <option value="remote">Remote (Work from Home)</option>
-                <option value="bengaluru">Bengaluru</option>
-                <option value="delhi">New Delhi / NCR</option>
-                <option value="mumbai">Mumbai</option>
-                <option value="hyderabad">Hyderabad</option>
-              </select>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={() => setBookmarkedOnly((v) => !v)}
+                  className={`px-3 py-1 rounded-lg font-bold border inline-flex items-center gap-1.5 ${
+                    bookmarkedOnly
+                      ? 'bg-amber-100 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Bookmark className="w-3.5 h-3.5" />
+                  Bookmarked Only ({bookmarks.length})
+                </button>
+
+                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hideExpired}
+                    onChange={(e) => setHideExpired(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Hide expired deadlines
+                </label>
+              </div>
+              <span className="text-slate-500 dark:text-slate-400">
+                Showing <strong>{filteredInternships.length}</strong> opportunities
+              </span>
             </div>
           </div>
 
           {/* Internship Opportunities Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {filteredInternships.map((internship) => {
-              const isTracked = applications.some((a) => a.internshipId === internship.id || (a.jobTitle === internship.title && a.company === internship.company));
+          {loadingDirectory ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-10 text-center text-sm text-slate-500">
+              Loading internship listings...
+            </div>
+          ) : filteredInternships.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-10 text-center text-sm text-slate-500">
+              No internships match your selected filters. Try clearing Work Mode, Paid/Unpaid, or Bookmarks filters.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredInternships.map((internship) => {
+                const isTracked = applications.some(
+                  (a) => a.internshipId === internship.id || (a.jobTitle === internship.title && a.company === internship.company)
+                );
+                const isBookmarked = bookmarks.includes(internship.id);
+                const expired = isInternshipExpired(internship.deadline);
+                const recommended = internship.degreeCategory === selectedDegree.id && !expired;
 
-              return (
-                <div
-                  key={internship.id}
-                  className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:border-indigo-300 hover:shadow-md transition-all flex flex-col justify-between space-y-4"
-                >
-                  <div className="space-y-3">
-                    
-                    {/* Card Header: Company, Category & Platform */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-xl shadow-2xs shrink-0">
-                          {internship.companyLogo || '💼'}
+                return (
+                  <div
+                    key={internship.id}
+                    className={`bg-white dark:bg-slate-900 rounded-2xl border p-5 shadow-xs transition-all flex flex-col justify-between space-y-4 ${
+                      expired
+                        ? 'border-rose-200/80 dark:border-rose-900/60 opacity-85'
+                        : 'border-slate-200/80 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-md'
+                    }`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-100 dark:border-indigo-800 flex items-center justify-center text-xl shrink-0">
+                            {internship.companyLogo || '💼'}
+                          </div>
+                          <div>
+                            <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white leading-tight">
+                              {internship.title}
+                            </h3>
+                            <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold flex items-center gap-1 mt-0.5">
+                              <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                              {internship.company}
+                            </p>
+                          </div>
                         </div>
-                        <div>
-                          <h3 className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
-                            {internship.title}
-                          </h3>
-                          <p className="text-xs text-slate-600 font-semibold flex items-center gap-1 mt-0.5">
-                            <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                            {internship.company}
-                          </p>
-                        </div>
+
+                        <button
+                          onClick={() => handleToggleBookmark(internship.id)}
+                          className={`p-2 rounded-xl border transition-colors ${
+                            isBookmarked
+                              ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-700 text-amber-600'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-amber-500'
+                          }`}
+                          title={isBookmarked ? 'Remove bookmark' : 'Bookmark internship'}
+                        >
+                          <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-current' : ''}`} />
+                        </button>
                       </div>
 
-                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-black uppercase tracking-wider shrink-0">
-                        {internship.sourcePlatform}
-                      </span>
-                    </div>
-
-                    {/* Metadata Chips: Stipend, Location, Duration */}
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600">
-                      <span className="flex items-center gap-1 bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded-lg border border-emerald-200">
-                        <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
-                        {internship.stipend}
-                      </span>
-                      <span className="flex items-center gap-1 bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg">
-                        <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                        {internship.location}
-                      </span>
-                      <span className="flex items-center gap-1 bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg">
-                        <Clock className="w-3.5 h-3.5 text-slate-400" />
-                        {internship.duration}
-                      </span>
-                    </div>
-
-                    {/* Description */}
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {internship.description}
-                    </p>
-
-                    {/* Key Requirements List */}
-                    {internship.requirements && (
-                      <div className="space-y-1 bg-slate-50/80 p-2.5 rounded-xl border border-slate-200/60">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-                          Eligibility & Skills
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                        <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 uppercase">
+                          {internship.sourcePlatform}
                         </span>
-                        <ul className="text-xs text-slate-700 space-y-0.5 list-disc list-inside">
-                          {internship.requirements.slice(0, 2).map((req, i) => (
-                            <li key={i} className="truncate">{req}</li>
-                          ))}
-                        </ul>
+                        {internship.isSample ? (
+                          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                            Sample Listing
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                            Admin Verified
+                          </span>
+                        )}
+                        {recommended && (
+                          <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                            Recommended ({selectedDegree.shortName})
+                          </span>
+                        )}
+                        {expired && (
+                          <span className="px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
+                            Deadline Expired ({internship.deadline})
+                          </span>
+                        )}
                       </div>
-                    )}
 
-                    {/* Tags */}
-                    <div className="flex flex-wrap gap-1.5">
-                      {internship.tags.map((tag, idx) => (
-                        <span key={idx} className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
-                          #{tag}
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        <span className="flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 px-2 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-800">
+                          <DollarSign className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          {internship.stipend}
                         </span>
-                      ))}
+                        <span className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-2 py-0.5 rounded-lg">
+                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                          {internship.workMode || 'Hybrid'} • {internship.location}
+                        </span>
+                        <span className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-2 py-0.5 rounded-lg">
+                          <Clock className="w-3.5 h-3.5 text-slate-400" />
+                          {internship.duration}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                        {internship.description}
+                      </p>
+
+                      {internship.eligibility && (
+                        <div className="text-[11px] bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-600 dark:text-slate-300">
+                          <strong className="text-slate-800 dark:text-slate-100">Eligibility:</strong> {internship.eligibility}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {internship.tags.map((tag, idx) => (
+                          <span key={idx} className="text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
+                            #{tag}
+                          </span>
+                        ))}
+                      </div>
                     </div>
 
-                  </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                        Deadline: <strong className={expired ? 'text-rose-600' : 'text-slate-800 dark:text-slate-200'}>{internship.deadline}</strong>
+                      </span>
 
-                  {/* Action Buttons: Apply & Track */}
-                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100">
-                    <span className="text-[11px] text-slate-500 font-medium">
-                      Deadline: <strong className="text-slate-800">{internship.deadline}</strong>
-                    </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => setSelectedInternship(internship)}
+                          className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-700"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Details
+                        </button>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => handleTrackFromDirectory(internship)}
-                        disabled={isTracked}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
-                          isTracked
-                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                            : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200'
-                        }`}
-                      >
-                        {isTracked ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Plus className="w-3.5 h-3.5" />}
-                        <span>{isTracked ? 'Tracked' : 'Track on Kanban'}</span>
-                      </button>
+                        <button
+                          onClick={() => handleTrackFromDirectory(internship, 'Saved')}
+                          disabled={isTracked}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
+                            isTracked
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                              : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {isTracked ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Plus className="w-3.5 h-3.5" />}
+                          <span>{isTracked ? 'Tracked' : 'Track'}</span>
+                        </button>
 
-                      <a
-                        href={internship.applyUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1"
-                      >
-                        <span>Apply</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
+                        <a
+                          href={internship.applyUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1 ${
+                            expired
+                              ? 'bg-slate-300 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                              : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                          }`}
+                        >
+                          <span>{expired ? 'Portal Link' : 'Apply Externally'}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
                     </div>
                   </div>
-
-                </div>
-              );
-            })}
-          </div>
-
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -633,38 +814,51 @@ ${generatedLetter.keyHighlights.map((h) => `- ${h}`).join('\n')}
       {/* ======================================================== */}
       {hubTab === 'tracker' && (
         <div className="space-y-4">
-          
-          {/* Kanban Board Columns: Applied | Interviewing | Accepted | Rejected */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            
-            {(['Applied', 'Interviewing', 'Accepted', 'Rejected'] as ApplicationStatus[]).map((stage) => {
-              const stageApps = applications.filter((a) => a.status === stage);
-              
-              const getStageBadge = (st: ApplicationStatus) => {
+          {trackerFeedback && (
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
+              <span>{trackerFeedback}</span>
+              <button onClick={() => setTrackerFeedback('')} className="font-bold underline">Dismiss</button>
+            </div>
+          )}
+
+          {/* Kanban Board Columns: Saved | Applied | Interview | Selected | Rejected */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
+            {(['Saved', 'Applied', 'Interview', 'Selected', 'Rejected'] as const).map((stage) => {
+              const stageApps = applications.filter((a) => normalizeTrackerStatus(a.status) === stage);
+
+              const getStageBadge = (st: string) => {
                 switch (st) {
+                  case 'Saved':
+                    return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
                   case 'Applied':
-                    return 'bg-blue-50 text-blue-800 border-blue-200';
-                  case 'Interviewing':
-                    return 'bg-amber-50 text-amber-800 border-amber-200';
-                  case 'Accepted':
-                    return 'bg-emerald-50 text-emerald-800 border-emerald-200';
-                  case 'Rejected':
-                    return 'bg-rose-50 text-rose-800 border-rose-200';
+                    return 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800';
+                  case 'Interview':
+                    return 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800';
+                  case 'Selected':
+                    return 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
+                  default:
+                    return 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800';
                 }
               };
 
               return (
-                <div key={stage} className="bg-slate-50/80 rounded-2xl border border-slate-200/80 p-3.5 flex flex-col min-h-[500px]">
-                  
-                  {/* Column Header */}
-                  <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-200">
+                <div key={stage} className="bg-slate-50/80 dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-3.5 flex flex-col min-h-[420px]">
+                  <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-200 dark:border-slate-800">
                     <div className="flex items-center gap-2">
-                      <span className={`w-2.5 h-2.5 rounded-full ${
-                        stage === 'Applied' ? 'bg-blue-500' :
-                        stage === 'Interviewing' ? 'bg-amber-500' :
-                        stage === 'Accepted' ? 'bg-emerald-500' : 'bg-rose-500'
-                      }`} />
-                      <h3 className="font-extrabold text-xs text-slate-800 uppercase tracking-wider">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full ${
+                          stage === 'Saved'
+                            ? 'bg-slate-400'
+                            : stage === 'Applied'
+                            ? 'bg-blue-500'
+                            : stage === 'Interview'
+                            ? 'bg-amber-500'
+                            : stage === 'Selected'
+                            ? 'bg-emerald-500'
+                            : 'bg-rose-500'
+                        }`}
+                      />
+                      <h3 className="font-extrabold text-xs text-slate-800 dark:text-slate-100 uppercase tracking-wider">
                         {stage}
                       </h3>
                     </div>
@@ -673,116 +867,94 @@ ${generatedLetter.keyHighlights.map((h) => `- ${h}`).join('\n')}
                     </span>
                   </div>
 
-                  {/* Application Cards in Column */}
                   <div className="space-y-3 flex-1 overflow-y-auto custom-scrollbar">
                     {stageApps.map((app) => (
                       <div
                         key={app.id}
-                        className="bg-white rounded-xl border border-slate-200/90 p-3 shadow-2xs hover:shadow-xs transition-all space-y-2.5 group"
+                        className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200/90 dark:border-slate-700 p-3 shadow-2xs space-y-2.5 group"
                       >
                         <div className="flex items-start justify-between gap-1">
                           <div>
-                            <h4 className="font-bold text-xs text-slate-900 leading-tight">
+                            <h4 className="font-bold text-xs text-slate-900 dark:text-white leading-tight">
                               {app.jobTitle}
                             </h4>
-                            <p className="text-[11px] text-slate-600 font-medium">
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 font-medium">
                               {app.company}
                             </p>
                           </div>
                           <button
                             onClick={() => handleDeleteApplication(app.id)}
-                            className="text-slate-400 hover:text-rose-600 p-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                            className="text-slate-400 hover:text-rose-600 p-1"
                             title="Delete application"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
 
-                        {/* Meta Tags */}
-                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold text-slate-500">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold text-slate-500 dark:text-slate-300">
                           {app.stipend && (
-                            <span className="bg-emerald-50 text-emerald-800 px-1.5 py-0.2 rounded border border-emerald-100">
+                            <span className="bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 px-1.5 py-0.2 rounded border border-emerald-100 dark:border-emerald-800">
                               {app.stipend}
                             </span>
                           )}
                           {app.location && (
-                            <span className="bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded">
+                            <span className="bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 px-1.5 py-0.2 rounded">
                               {app.location}
                             </span>
                           )}
                         </div>
 
-                        {/* Interview Date Alert */}
                         {app.interviewDate && (
-                          <div className="bg-amber-50 border border-amber-200 p-1.5 rounded-lg text-[10px] font-bold text-amber-900 flex items-center gap-1">
+                          <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 p-1.5 rounded-lg text-[10px] font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1">
                             <Calendar className="w-3 h-3 text-amber-600" />
                             <span>Interview: {app.interviewDate}</span>
                           </div>
                         )}
 
-                        {/* Notes */}
                         {app.notes && (
-                          <p className="text-[11px] text-slate-600 bg-slate-50 p-2 rounded-lg leading-relaxed">
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/60 p-2 rounded-lg leading-relaxed">
                             {app.notes}
                           </p>
                         )}
 
-                        {/* Stage Movement Controls */}
-                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[10px]">
-                          <span className="text-slate-400 font-medium">Move to:</span>
-                          <div className="flex items-center gap-1">
-                            {stage !== 'Applied' && (
-                              <button
-                                onClick={() => handleUpdateStatus(app.id, 'Applied')}
-                                className="px-1.5 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-bold"
-                              >
-                                Applied
-                              </button>
-                            )}
-                            {stage !== 'Interviewing' && (
-                              <button
-                                onClick={() => handleUpdateStatus(app.id, 'Interviewing')}
-                                className="px-1.5 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded font-bold"
-                              >
-                                Interview
-                              </button>
-                            )}
-                            {stage !== 'Accepted' && (
-                              <button
-                                onClick={() => handleUpdateStatus(app.id, 'Accepted')}
-                                className="px-1.5 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded font-bold"
-                              >
-                                Offer 🎉
-                              </button>
-                            )}
-                            {stage !== 'Rejected' && (
-                              <button
-                                onClick={() => handleUpdateStatus(app.id, 'Rejected')}
-                                className="px-1.5 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-800 rounded font-bold"
-                              >
-                                Rejected
-                              </button>
-                            )}
-                          </div>
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-700">
+                          <label className="text-[10px] text-slate-400 block mb-1 font-semibold">Move stage:</label>
+                          <select
+                            value={normalizeTrackerStatus(app.status)}
+                            onChange={(e) => handleUpdateStatus(app.id, e.target.value as ApplicationStatus)}
+                            className="w-full px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                          >
+                            <option value="Saved">Saved</option>
+                            <option value="Applied">Applied</option>
+                            <option value="Interview">Interview</option>
+                            <option value="Selected">Selected</option>
+                            <option value="Rejected">Rejected</option>
+                          </select>
                         </div>
-
                       </div>
                     ))}
 
                     {stageApps.length === 0 && (
                       <div className="text-center py-10 text-slate-400 text-xs">
-                        No applications in this stage.
+                        No applications in {stage}.
                       </div>
                     )}
                   </div>
-
                 </div>
               );
             })}
-
           </div>
-
         </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* 2B. AI CAREER ADVISOR & SEMESTER ROADMAP SUB-TAB         */}
+      {/* ======================================================== */}
+      {hubTab === 'ai-advisor' && (
+        <InternshipGuidanceHub
+          selectedDegree={selectedDegree}
+          onOpenAiTutor={onOpenAiTutor}
+        />
       )}
 
       {/* ======================================================== */}
@@ -1104,9 +1276,10 @@ ${generatedLetter.keyHighlights.map((h) => `- ${h}`).join('\n')}
                   onChange={(e) => setNewAppForm({ ...newAppForm, status: e.target.value as ApplicationStatus })}
                   className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
                 >
+                  <option value="Saved">Saved</option>
                   <option value="Applied">Applied</option>
-                  <option value="Interviewing">Interviewing</option>
-                  <option value="Accepted">Accepted</option>
+                  <option value="Interview">Interview</option>
+                  <option value="Selected">Selected</option>
                   <option value="Rejected">Rejected</option>
                 </select>
               </div>
@@ -1148,6 +1321,88 @@ ${generatedLetter.keyHighlights.map((h) => `- ${h}`).join('\n')}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* INTERNSHIP DETAILS MODAL */}
+      {selectedInternship && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
+                  {selectedInternship.sourcePlatform} • {selectedInternship.isSample ? 'Sample Listing' : 'Admin Verified'}
+                </span>
+                <h3 className="text-lg font-black text-slate-900 dark:text-white mt-2">{selectedInternship.title}</h3>
+                <p className="text-xs font-semibold text-slate-500 dark:text-slate-300">{selectedInternship.company}</p>
+              </div>
+              <button
+                onClick={() => setSelectedInternship(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800">
+                <span className="text-[10px] text-slate-400 block">Stipend</span>
+                <strong className="text-slate-800 dark:text-slate-100">{selectedInternship.stipend}</strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800">
+                <span className="text-[10px] text-slate-400 block">Mode & Location</span>
+                <strong className="text-slate-800 dark:text-slate-100">
+                  {selectedInternship.workMode || 'Hybrid'} • {selectedInternship.location}
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800">
+                <span className="text-[10px] text-slate-400 block">Deadline</span>
+                <strong className={isInternshipExpired(selectedInternship.deadline) ? 'text-rose-600' : 'text-slate-800 dark:text-slate-100'}>
+                  {selectedInternship.deadline}
+                </strong>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{selectedInternship.description}</p>
+
+            {selectedInternship.eligibility && (
+              <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-slate-700 dark:text-slate-200">
+                <strong className="block text-[11px] uppercase text-indigo-700 dark:text-indigo-300 mb-1">Eligibility Criteria</strong>
+                {selectedInternship.eligibility}
+              </div>
+            )}
+
+            {selectedInternship.requirements && selectedInternship.requirements.length > 0 && (
+              <div>
+                <h4 className="text-xs font-bold text-slate-700 dark:text-slate-200 mb-1.5">Requirements</h4>
+                <ul className="list-disc list-inside text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                  {selectedInternship.requirements.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <button
+                onClick={() => {
+                  handleTrackFromDirectory(selectedInternship, 'Saved');
+                  setSelectedInternship(null);
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Save to Kanban
+              </button>
+              <a
+                href={selectedInternship.applyUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                Open Official Application Portal <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
           </div>
         </div>
       )}

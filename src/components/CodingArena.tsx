@@ -1,57 +1,68 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Editor from '@monaco-editor/react';
-import { 
-  Play, 
-  Send, 
-  Sparkles, 
-  RotateCcw, 
-  Sun, 
-  Moon, 
-  Terminal as TerminalIcon, 
-  CheckCircle2, 
-  XCircle, 
-  Clock, 
-  HardDrive, 
-  AlertTriangle, 
-  HelpCircle, 
-  Lightbulb, 
-  Cpu, 
-  ChevronDown, 
-  Maximize2, 
-  Minimize2,
+import {
+  Play,
+  Send,
+  Sparkles,
+  RotateCcw,
+  Sun,
+  Moon,
+  Terminal as TerminalIcon,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  HardDrive,
+  AlertTriangle,
+  Lightbulb,
+  Cpu,
+  ChevronDown,
   Copy,
   Check,
   Zap,
   Code2,
-  Layers,
   Search,
-  BookOpen
+  History,
+  Trophy,
+  Lock
 } from 'lucide-react';
-import { 
-  Problem, 
-  CodeLanguage, 
-  ExecutionResult, 
-  AiCodeHelpResponse, 
-  AiCodeHelpAction, 
-  Degree 
+import {
+  Problem,
+  CodeLanguage,
+  ExecutionResult,
+  AiCodeHelpResponse,
+  AiCodeHelpAction,
+  Degree,
+  CodeExecutionStatusResponse,
+  CodeSubmission,
+  CodingProgressSummary
 } from '../types';
 import { CURATED_CODING_PROBLEMS } from '../data/codingArenaData';
 
 interface CodingArenaProps {
   selectedDegree?: Degree;
+  initialProblemId?: string | null;
   onOpenAiTutor?: () => void;
 }
 
 export const CodingArena: React.FC<CodingArenaProps> = ({
   selectedDegree,
-  onOpenAiTutor
+  initialProblemId
 }) => {
   // Problems State
   const [problems, setProblems] = useState<Problem[]>(CURATED_CODING_PROBLEMS);
-  const [selectedProblemId, setSelectedProblemId] = useState<string>(CURATED_CODING_PROBLEMS[0].id);
+  const [problemsLoading, setProblemsLoading] = useState<boolean>(true);
+  const [problemsError, setProblemsError] = useState<string>('');
+  const [selectedProblemId, setSelectedProblemId] = useState<string>(initialProblemId || CURATED_CODING_PROBLEMS[0].id);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [difficultyFilter, setDifficultyFilter] = useState<string>('all');
-  
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [solvedFilter, setSolvedFilter] = useState<'all' | 'solved' | 'unsolved'>('all');
+
+  // Execution Service & Student Progress State
+  const [sandboxStatus, setSandboxStatus] = useState<CodeExecutionStatusResponse | null>(null);
+  const [submissions, setSubmissions] = useState<CodeSubmission[]>([]);
+  const [progress, setProgress] = useState<CodingProgressSummary | null>(null);
+
   // Editor State
   const [language, setLanguage] = useState<CodeLanguage>('python');
   const [theme, setTheme] = useState<'vs-dark' | 'light'>('vs-dark');
@@ -60,7 +71,7 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
   // Execution & Terminal State
-  const [activeTab, setActiveTab] = useState<'testcases' | 'custom-stdin' | 'terminal' | 'ai-mentor'>('testcases');
+  const [activeTab, setActiveTab] = useState<'testcases' | 'custom-stdin' | 'terminal' | 'submissions' | 'ai-mentor'>('testcases');
   const [customStdin, setCustomStdin] = useState<string>('');
   const [selectedTestCaseIndex, setSelectedTestCaseIndex] = useState<number>(0);
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -74,41 +85,117 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
   const [showHintIndex, setShowHintIndex] = useState<number | null>(null);
   const [submissionCelebration, setSubmissionCelebration] = useState<boolean>(false);
 
-  // Current problem
   const currentProblem = problems.find((p) => p.id === selectedProblemId) || problems[0];
 
-  // Sync editor code whenever current problem or language changes
+  const getAuthHeaders = useCallback((): Record<string, string> => {
+    try {
+      const token = JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || '';
+      return token ? { Authorization: `Bearer ${token}` } : {};
+    } catch {
+      return {};
+    }
+  }, []);
+
+  const loadStudentProgressAndHistory = useCallback(async () => {
+    const authHeaders = getAuthHeaders();
+    if (!authHeaders.Authorization) return;
+    try {
+      const [progRes, subRes] = await Promise.all([
+        fetch('/api/coding/progress', { headers: authHeaders }),
+        fetch('/api/coding/submissions', { headers: authHeaders })
+      ]);
+      if (progRes.ok) {
+        const progData = await progRes.json();
+        setProgress(progData as CodingProgressSummary);
+      }
+      if (subRes.ok) {
+        const subData = await subRes.json();
+        if (Array.isArray(subData.submissions)) setSubmissions(subData.submissions);
+      }
+    } catch {
+      // silent background sync
+    }
+  }, [getAuthHeaders]);
+
   useEffect(() => {
-    if (currentProblem && currentProblem.starterCode) {
-      const initialCode = currentProblem.starterCode[language] || `# Write your ${language} solution here`;
-      setCode(initialCode);
+    if (initialProblemId) setSelectedProblemId(initialProblemId);
+  }, [initialProblemId]);
+
+  useEffect(() => {
+    if (currentProblem?.starterCode) {
+      setCode(currentProblem.starterCode[language] || `// Write your ${language} solution here`);
     }
     setExecutionResult(null);
     setAiResponse(null);
     setShowHintIndex(null);
     setSubmissionCelebration(false);
-  }, [selectedProblemId, language]);
+    setSelectedTestCaseIndex(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedProblemId, language, currentProblem?.id]);
 
-  // Load custom problems from backend API on mount
+  // Load MongoDB problems, sandbox health, & student coding progress on mount
   useEffect(() => {
-    fetch('/api/coding/problems')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.problems && Array.isArray(data.problems) && data.problems.length > 0) {
+    setProblemsLoading(true);
+    setProblemsError('');
+    const trackParam =
+      selectedDegree?.id === 'btech' || selectedDegree?.id === 'bca'
+        ? `?degreeTrack=${selectedDegree.id}`
+        : '';
+
+    fetch(`/api/coding/problems${trackParam}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load coding problems.');
+        if (Array.isArray(data.problems) && data.problems.length > 0) {
           setProblems(data.problems);
         }
       })
-      .catch((err) => console.log('Using local curated problems:', err));
-  }, []);
+      .catch((err: unknown) => {
+        setProblemsError(err instanceof Error ? err.message : 'Unable to reach problem bank; showing offline set.');
+      })
+      .finally(() => setProblemsLoading(false));
 
-  // Filtered problems list
-  const filteredProblems = problems.filter((p) => {
-    const matchesSearch = p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (p.tags && p.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase())));
-    const matchesDiff = difficultyFilter === 'all' || p.difficulty.toLowerCase() === difficultyFilter.toLowerCase();
-    return matchesSearch && matchesDiff;
-  });
+    fetch('/api/code/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setSandboxStatus(data as CodeExecutionStatusResponse);
+      })
+      .catch(() => {});
+
+    loadStudentProgressAndHistory();
+  }, [selectedDegree?.id, loadStudentProgressAndHistory]);
+
+  const categories = useMemo(
+    () => Array.from(new Set(problems.map((p) => p.category))).sort(),
+    [problems]
+  );
+
+  const solvedSet = useMemo(() => new Set(progress?.solvedProblemIds || []), [progress]);
+  const attemptedSet = useMemo(() => new Set(progress?.attemptedProblemIds || []), [progress]);
+
+  const filteredProblems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return problems.filter((p) => {
+      const matchesSearch =
+        !q ||
+        p.title.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        (p.tags && p.tags.some((t) => t.toLowerCase().includes(q)));
+      const matchesDiff = difficultyFilter === 'all' || p.difficulty.toLowerCase() === difficultyFilter.toLowerCase();
+      const matchesCat = categoryFilter === 'all' || p.category === categoryFilter;
+      const isSolved = solvedSet.has(p.id);
+      const matchesSolved =
+        solvedFilter === 'all' ||
+        (solvedFilter === 'solved' && isSolved) ||
+        (solvedFilter === 'unsolved' && !isSolved);
+      return matchesSearch && matchesDiff && matchesCat && matchesSolved;
+    });
+  }, [problems, searchQuery, difficultyFilter, categoryFilter, solvedFilter, solvedSet]);
+
+  const problemSubmissions = useMemo(
+    () => submissions.filter((s) => s.problemId === currentProblem?.id),
+    [submissions, currentProblem?.id]
+  );
 
   // Handle Code Reset
   const handleResetCode = () => {
@@ -125,28 +212,19 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
-  const getAuthHeaders = (): Record<string, string> => {
-    try {
-      const token = JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || '';
-      return token ? { Authorization: `Bearer ${token}` } : {};
-    } catch {
-      return {};
-    }
-  };
-
-  // Run Code (Runs against first sample testcases or custom stdin)
-  const handleRunCode = async () => {
-    setIsRunning(true);
+  const executeCodeRequest = async (isSubmit: boolean) => {
+    if (isSubmit) setIsSubmitting(true);
+    else setIsRunning(true);
     setActiveTab('testcases');
-    setSubmissionCelebration(false);
+    if (!isSubmit) setSubmissionCelebration(false);
 
     try {
       const payload = {
         language,
         sourceCode: code,
         problemId: currentProblem.id,
-        isSubmit: false,
-        stdin: activeTab === 'custom-stdin' && customStdin.trim() ? customStdin : undefined
+        isSubmit,
+        stdin: !isSubmit && activeTab === 'custom-stdin' && customStdin.trim() ? customStdin : undefined
       };
 
       const res = await fetch('/api/code/run', {
@@ -158,9 +236,18 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
       const data = await res.json();
       if (data.result) {
         setExecutionResult(data.result);
-        if (data.result.testCaseResults && data.result.testCaseResults.length > 0) {
-          const firstFail = data.result.testCaseResults.findIndex((r: any) => !r.passed);
+        if (data.result.serviceUnavailable) {
+          setSandboxStatus((prev) =>
+            prev ? { ...prev, available: false, statusMessage: data.error || prev.statusMessage } : null
+          );
+        }
+        if (Array.isArray(data.result.testCaseResults) && data.result.testCaseResults.length > 0) {
+          const firstFail = data.result.testCaseResults.findIndex((r: { passed: boolean }) => !r.passed);
           setSelectedTestCaseIndex(firstFail >= 0 ? firstFail : 0);
+        }
+        if (isSubmit) {
+          if (data.result.status === 'Accepted') setSubmissionCelebration(true);
+          await loadStudentProgressAndHistory();
         }
       } else if (data.error) {
         setExecutionResult({
@@ -169,13 +256,14 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
           exitCode: 1,
           executionTimeMs: 0,
           memoryKb: 0,
-          status: 'Runtime Error'
+          status: data.serviceUnavailable ? 'Service Unavailable' : 'Runtime Error',
+          serviceUnavailable: Boolean(data.serviceUnavailable)
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setExecutionResult({
         stdout: '',
-        stderr: `Network Error: ${err.message}`,
+        stderr: `Network Error: ${err instanceof Error ? err.message : 'Request failed'}`,
         exitCode: 1,
         executionTimeMs: 0,
         memoryKb: 0,
@@ -183,43 +271,14 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
       });
     } finally {
       setIsRunning(false);
-    }
-  };
-
-  // Submit Solution (Evaluates all standard + hidden edge cases)
-  const handleSubmitCode = async () => {
-    setIsSubmitting(true);
-    setActiveTab('testcases');
-
-    try {
-      const payload = {
-        language,
-        sourceCode: code,
-        problemId: currentProblem.id,
-        isSubmit: true
-      };
-
-      const res = await fetch('/api/code/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify(payload)
-      });
-
-      const data = await res.json();
-      if (data.result) {
-        setExecutionResult(data.result);
-        if (data.result.status === 'Accepted') {
-          setSubmissionCelebration(true);
-        }
-      }
-    } catch (err: any) {
-      console.error(err);
-    } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Call Gemini AI for Socratic Debugging, Complexity Analysis, or Hints
+  const handleRunCode = () => executeCodeRequest(false);
+  const handleSubmitCode = () => executeCodeRequest(true);
+
+  // Call Gemini AI for Socratic Debugging, Complexity Analysis, Optimization, or Hints
   const handleAiHelp = async (action: AiCodeHelpAction) => {
     if (isAiLoading) return;
     setIsAiLoading(true);
@@ -229,7 +288,7 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
     try {
       const res = await fetch('/api/code/ai-help', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({
           action,
           code,
@@ -276,104 +335,186 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
         
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 relative z-10">
           <div>
-            <div className="flex items-center gap-2 mb-2">
-              <span className="px-2.5 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-extrabold uppercase tracking-wider">
-                Interactive Coding Sandbox
+          <div className="flex flex-wrap items-center gap-2 mb-2">
+            <span className="px-2.5 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-extrabold uppercase tracking-wider">
+              Interactive Coding Sandbox
+            </span>
+            <span className="px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold border border-slate-700">
+              {selectedDegree?.shortName || 'B.Tech & BCA'} Arena
+            </span>
+            {sandboxStatus && (
+              <span
+                className={`flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                  sandboxStatus.available
+                    ? 'text-emerald-400 bg-emerald-950/60 border-emerald-800/60'
+                    : 'text-amber-300 bg-amber-950/60 border-amber-800/60'
+                }`}
+              >
+                {sandboxStatus.available ? (
+                  <Zap className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <AlertTriangle className="w-3 h-3 text-amber-400" />
+                )}
+                {sandboxStatus.available ? 'Sandbox Connected' : 'External Sandbox Notice'}
               </span>
-              <span className="px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold border border-slate-700">
-                BCA & B.Tech Arena
-              </span>
-              <span className="flex items-center gap-1 text-[11px] text-emerald-400 font-bold bg-emerald-950/60 px-2 py-0.5 rounded-md border border-emerald-800/60">
-                <Zap className="w-3 h-3 text-emerald-400" />
-                Live Execution Engine
-              </span>
-            </div>
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
-              In-Browser Coding & Practice Arena
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl mt-1 leading-relaxed">
-              Write, compile, and debug multi-language algorithms with standard I/O testing, Big-O complexity audits, and Socratic AI hints powered by Gemini 3.6 Flash.
-            </p>
+            )}
           </div>
+          <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
+            In-Browser Coding & Practice Arena
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-300 max-w-2xl mt-1 leading-relaxed">
+            Practice multi-language algorithms with Monaco Editor, test case evaluation, submission history, and educational AI mentorship.
+          </p>
+        </div>
 
-          {/* Quick Stats Pill */}
-          <div className="flex items-center gap-3 bg-white/5 border border-white/10 p-2.5 rounded-2xl">
-            <div className="text-center px-2">
-              <div className="text-xs text-slate-400 font-medium">Curated Problems</div>
-              <div className="text-base font-black text-white">{problems.length} Challenges</div>
+        {/* Coding Progress Dashboard Strip */}
+        <div className="flex flex-wrap items-center gap-3 bg-white/5 border border-white/10 p-3 rounded-2xl">
+          <div className="text-center px-2">
+            <div className="text-[11px] text-slate-400 font-medium flex items-center gap-1 justify-center">
+              <Trophy className="w-3 h-3 text-amber-400" />
+              Solved
             </div>
-            <div className="w-px h-8 bg-white/10" />
-            <div className="text-center px-2">
-              <div className="text-xs text-slate-400 font-medium">Supported Languages</div>
-              <div className="text-base font-black text-indigo-300">C, C++, Java, Py, JS</div>
+            <div className="text-base font-black text-emerald-300">
+              {progress?.solvedProblemIds.length ?? 0}/{problems.length}
             </div>
+          </div>
+          <div className="w-px h-8 bg-white/10" />
+          <div className="text-center px-2">
+            <div className="text-[11px] text-slate-400 font-medium">Easy / Med / Hard</div>
+            <div className="text-xs font-bold text-slate-200 mt-0.5">
+              {progress?.easySolved ?? 0}E • {progress?.mediumSolved ?? 0}M • {progress?.hardSolved ?? 0}H
+            </div>
+          </div>
+          <div className="w-px h-8 bg-white/10" />
+          <div className="text-center px-2">
+            <div className="text-[11px] text-slate-400 font-medium">Submissions</div>
+            <div className="text-base font-black text-indigo-300">{progress?.totalSubmissions ?? submissions.length}</div>
           </div>
         </div>
       </div>
 
-      {/* Main Grid: Problem Explorer + Monaco Editor & Terminal */}
-      <div className="flex flex-col gap-4 xl:grid xl:grid-cols-12">
-        
-        {/* LEFT COLUMN: Problem Explorer & Details (5 cols) */}
-        <div className="space-y-4 xl:col-span-5">
-          
-          {/* Problem Selector & Filter Bar */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-3 shadow-2xs">
-            <div className="flex items-center justify-between gap-2 mb-2.5">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                <Code2 className="w-3.5 h-3.5 text-indigo-600" />
-                Select Problem
-              </span>
-              
-              {/* Difficulty Filter */}
-              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold">
-                {['all', 'easy', 'medium', 'hard'].map((diff) => (
-                  <button
-                    key={diff}
-                    onClick={() => setDifficultyFilter(diff)}
-                    className={`px-2 py-0.5 rounded-md capitalize transition-all ${
-                      difficultyFilter === diff
-                        ? 'bg-white text-indigo-700 shadow-2xs'
-                        : 'text-slate-500 hover:text-slate-900'
-                    }`}
-                  >
-                    {diff}
-                  </button>
-                ))}
-              </div>
-            </div>
+      {sandboxStatus && !sandboxStatus.available && (
+        <div className="mt-4 rounded-xl bg-amber-950/60 border border-amber-700/70 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2 relative z-10">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>
+            <strong>Execution Service Notice:</strong> {sandboxStatus.statusMessage} Code runs are strictly isolated from the Express server—no local execution or fabricated outputs are generated.
+          </span>
+        </div>
+      )}
+    </div>
 
-            {/* Search Input */}
-            <div className="relative mb-2">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search DSA problems (e.g., Two Sum, DP, Sliding Window)..."
-                className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-              />
-            </div>
+    {problemsError && (
+      <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+        {problemsError}
+      </div>
+    )}
 
-            {/* Problem Dropdown List */}
-            <div className="max-h-48 overflow-y-auto space-y-1 pr-1 custom-scrollbar">
-              {filteredProblems.map((prob) => {
-                const isSelected = prob.id === currentProblem.id;
+    {/* Main Grid: Problem Explorer + Monaco Editor & Terminal */}
+    <div className="flex flex-col gap-4 xl:grid xl:grid-cols-12">
+
+      {/* LEFT COLUMN: Problem Explorer & Details (5 cols) */}
+      <div className="space-y-4 xl:col-span-5">
+
+        {/* Problem Selector & Filter Bar */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-3 shadow-2xs space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <Code2 className="w-3.5 h-3.5 text-indigo-600" />
+              Select Problem ({filteredProblems.length})
+            </span>
+
+            {/* Difficulty Filter */}
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
+              {['all', 'easy', 'medium', 'hard'].map((diff) => (
+                <button
+                  key={diff}
+                  onClick={() => setDifficultyFilter(diff)}
+                  className={`px-2 py-0.5 rounded-md capitalize transition-all ${
+                    difficultyFilter === diff
+                      ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-2xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {diff}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Search + Category + Status Filters */}
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search DSA problems (Two Sum, DP, Trees)..."
+              className="w-full pl-9 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              <option value="all">All Categories</option>
+              {categories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={solvedFilter}
+              onChange={(e) => setSolvedFilter(e.target.value as 'all' | 'solved' | 'unsolved')}
+              className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              <option value="all">All Status</option>
+              <option value="solved">Solved</option>
+              <option value="unsolved">Unsolved</option>
+            </select>
+          </div>
+
+          {/* Problem List */}
+          <div className="max-h-52 overflow-y-auto space-y-1 pr-1 custom-scrollbar">
+            {problemsLoading ? (
+              <div className="py-6 text-center text-xs text-slate-400">Loading coding problems...</div>
+            ) : filteredProblems.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500">No problems match your filters.</div>
+            ) : (
+              filteredProblems.map((prob) => {
+                const isSelected = prob.id === currentProblem?.id;
+                const isSolved = solvedSet.has(prob.id);
+                const isAttempted = attemptedSet.has(prob.id);
                 return (
                   <button
                     key={prob.id}
                     onClick={() => setSelectedProblemId(prob.id)}
                     className={`w-full text-left p-2 rounded-xl text-xs transition-all flex items-center justify-between border ${
                       isSelected
-                        ? 'bg-indigo-50 border-indigo-300 text-indigo-900 font-bold shadow-2xs'
-                        : 'hover:bg-slate-50 border-transparent text-slate-700 font-medium'
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-300 dark:border-indigo-700 text-indigo-900 dark:text-indigo-200 font-bold shadow-2xs'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800 border-transparent text-slate-700 dark:text-slate-300 font-medium'
                     }`}
                   >
                     <div className="flex items-center gap-2 truncate">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${
-                        prob.difficulty === 'Easy' ? 'bg-emerald-500' :
-                        prob.difficulty === 'Medium' ? 'bg-amber-500' : 'bg-rose-500'
-                      }`} />
+                      {isSolved ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      ) : isAttempted ? (
+                        <Clock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      ) : (
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            prob.difficulty === 'Easy'
+                              ? 'bg-emerald-500'
+                              : prob.difficulty === 'Medium'
+                              ? 'bg-amber-500'
+                              : 'bg-rose-500'
+                          }`}
+                        />
+                      )}
                       <span className="truncate">{prob.title}</span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -383,35 +524,43 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                     </div>
                   </button>
                 );
-              })}
-            </div>
+              })
+            )}
           </div>
+        </div>
 
-          {/* Active Problem Statement Card */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-4 max-h-[640px] overflow-y-auto custom-scrollbar">
-            
+        {/* Active Problem Statement Card */}
+        {currentProblem && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 shadow-xs space-y-4 max-h-[640px] overflow-y-auto custom-scrollbar">
+
             {/* Header: Title & Meta */}
             <div>
-              <div className="flex items-center gap-2 mb-1.5">
+              <div className="flex flex-wrap items-center gap-2 mb-1.5">
                 <span className={`text-xs font-bold px-2 py-0.5 rounded-md border ${getDifficultyColor(currentProblem.difficulty)}`}>
                   {currentProblem.difficulty}
                 </span>
-                <span className="text-xs font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
                   {currentProblem.category}
                 </span>
-                {currentProblem.acceptanceRate && (
-                  <span className="text-xs font-semibold text-slate-500">
-                    Acceptance: <strong className="text-slate-700">{currentProblem.acceptanceRate}</strong>
+                {solvedSet.has(currentProblem.id) && (
+                  <span className="text-xs font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded-md flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" /> Solved
+                  </span>
+                )}
+                {typeof currentProblem.hiddenTestCount === 'number' && currentProblem.hiddenTestCount > 0 && (
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <Lock className="w-3 h-3" />
+                    +{currentProblem.hiddenTestCount} hidden judge cases
                   </span>
                 )}
               </div>
-              <h2 className="text-lg font-black text-slate-900 tracking-tight">
+              <h2 className="text-lg font-black text-slate-900 dark:text-white tracking-tight">
                 {currentProblem.title}
               </h2>
             </div>
 
             {/* Problem Description */}
-            <div className="text-xs sm:text-sm text-slate-700 leading-relaxed space-y-2 whitespace-pre-line border-t border-slate-100 pt-3">
+            <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed space-y-2 whitespace-pre-line border-t border-slate-100 dark:border-slate-800 pt-3">
               {currentProblem.description}
             </div>
 
@@ -486,6 +635,7 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
             )}
 
           </div>
+        )}
 
         </div>
 
@@ -537,6 +687,17 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                 >
                   <Cpu className="w-3.5 h-3.5 text-blue-400" />
                   <span className="hidden sm:inline">Big-O Audit</span>
+                </button>
+
+                {/* AI Optimize */}
+                <button
+                  onClick={() => handleAiHelp('optimize')}
+                  disabled={isAiLoading}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition-all"
+                  title="Suggest Algorithmic & Code Quality Improvements"
+                >
+                  <Zap className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="hidden sm:inline">Improve</span>
                 </button>
 
                 {/* Theme Toggle */}
@@ -635,9 +796,9 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
 
           </div>
 
-          {/* Submission Celebration Banner */}
+          {/* Submission Success Banner */}
           {submissionCelebration && (
-            <div className="bg-emerald-950/90 border-2 border-emerald-500 p-4 rounded-2xl text-white shadow-xl flex items-center justify-between gap-3 animate-bounce">
+            <div className="bg-emerald-950/90 border border-emerald-500 p-4 rounded-2xl text-white shadow-md flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-full bg-emerald-500/20 border border-emerald-400 flex items-center justify-center shrink-0">
                   <CheckCircle2 className="w-6 h-6 text-emerald-300" />
@@ -661,18 +822,18 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
           )}
 
           {/* INTERACTIVE TERMINAL & OUTPUT PANEL */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
             
             {/* Terminal Tab Bar */}
-            <div className="bg-slate-100/90 px-3 py-2 border-b border-slate-200 flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
+            <div className="bg-slate-100/90 dark:bg-slate-950/60 px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 
                 <button
                   onClick={() => setActiveTab('testcases')}
                   className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                     activeTab === 'testcases'
-                      ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-2xs border border-slate-200 dark:border-slate-700'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
@@ -690,8 +851,8 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                   onClick={() => setActiveTab('custom-stdin')}
                   className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                     activeTab === 'custom-stdin'
-                      ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-2xs border border-slate-200 dark:border-slate-700'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <TerminalIcon className="w-3.5 h-3.5" />
@@ -702,12 +863,24 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                   onClick={() => setActiveTab('terminal')}
                   className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                     activeTab === 'terminal'
-                      ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-2xs border border-slate-200 dark:border-slate-700'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <Code2 className="w-3.5 h-3.5" />
                   <span>Console Logs</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveTab('submissions')}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    activeTab === 'submissions'
+                      ? 'bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 shadow-2xs border border-slate-200 dark:border-slate-700'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Submissions ({problemSubmissions.length})</span>
                 </button>
 
                 <button
@@ -890,7 +1063,59 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                 </div>
               )}
 
-              {/* TAB 4: AI Code Mentor */}
+              {/* TAB 4: Submission History */}
+              {activeTab === 'submissions' && (
+                <div className="space-y-2.5">
+                  {problemSubmissions.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-500">
+                      No persisted MongoDB submissions for this problem yet. Sign in and click &quot;Submit Solution&quot; to record attempts.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {problemSubmissions.map((sub) => (
+                        <div
+                          key={sub.id}
+                          className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                                  sub.status === 'Accepted'
+                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                }`}
+                              >
+                                {sub.status}
+                              </span>
+                              <span className="font-mono uppercase font-semibold text-slate-700 dark:text-slate-200">
+                                {sub.language}
+                              </span>
+                              <span className="text-slate-500">
+                                {sub.passedTestCases}/{sub.totalTestCases} cases • {sub.executionTimeMs} ms
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-1">
+                              {new Date(sub.createdAt).toLocaleString()}
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => {
+                              setLanguage(sub.language);
+                              setCode(sub.sourceCode);
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-bold hover:bg-indigo-100"
+                          >
+                            Load Code
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 5: AI Code Mentor */}
               {activeTab === 'ai-mentor' && (
                 <div className="space-y-3">
                   {aiError && (
@@ -951,12 +1176,18 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                       <p className="text-xs text-slate-600 font-medium max-w-sm mx-auto">
                         Get intelligent Socratic debugging, time complexity breakdowns, and algorithmic nudges without spoiling answers.
                       </p>
-                      <div className="flex items-center justify-center gap-2">
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          onClick={() => handleAiHelp('hint')}
+                          className="px-3 py-1.5 bg-amber-600 text-white rounded-xl text-xs font-bold hover:bg-amber-700 shadow-2xs"
+                        >
+                          Progressive Hint
+                        </button>
                         <button
                           onClick={() => handleAiHelp('debug')}
                           className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 shadow-2xs"
                         >
-                          Debug Code
+                          Debug Error
                         </button>
                         <button
                           onClick={() => handleAiHelp('complexity')}
@@ -965,10 +1196,10 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                           Analyze Big-O
                         </button>
                         <button
-                          onClick={() => handleAiHelp('hint')}
-                          className="px-3 py-1.5 bg-amber-600 text-white rounded-xl text-xs font-bold hover:bg-amber-700 shadow-2xs"
+                          onClick={() => handleAiHelp('optimize')}
+                          className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 shadow-2xs"
                         >
-                          Get Hint
+                          Improve Solution
                         </button>
                       </div>
                     </div>

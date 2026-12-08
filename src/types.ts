@@ -262,6 +262,7 @@ export interface Problem {
   hints: string[];
   starterCode: StarterCodeMap;
   testCases: TestCase[];
+  hiddenTestCount?: number;
   acceptanceRate?: string;
   tags?: string[];
 }
@@ -283,10 +284,31 @@ export interface ExecutionResult {
   exitCode: number;
   executionTimeMs: number;
   memoryKb: number;
-  status: 'Accepted' | 'Wrong Answer' | 'Time Limit Exceeded' | 'Runtime Error' | 'Compilation Error' | 'Internal Error';
+  status: 'Accepted' | 'Wrong Answer' | 'Time Limit Exceeded' | 'Runtime Error' | 'Compilation Error' | 'Internal Error' | 'Service Unavailable';
   totalTestCases?: number;
   passedTestCases?: number;
   testCaseResults?: TestCaseRunResult[];
+  serviceUnavailable?: boolean;
+  providerMessage?: string;
+}
+
+export interface CodeExecutionStatusResponse {
+  available: boolean;
+  provider: string;
+  statusMessage: string;
+  supportedLanguages: CodeLanguage[];
+  maxSourceBytes: number;
+  runTimeoutMs: number;
+}
+
+export interface CodingProgressSummary {
+  solvedProblemIds: string[];
+  attemptedProblemIds: string[];
+  totalSubmissions: number;
+  acceptedSubmissions: number;
+  easySolved: number;
+  mediumSolved: number;
+  hardSolved: number;
 }
 
 export type AiCodeHelpAction = 'debug' | 'complexity' | 'hint' | 'optimize';
@@ -319,6 +341,10 @@ export interface InternshipOpportunity {
   deadline: string;
   applyUrl: string;
   sourcePlatform: InternshipSourcePlatform;
+  workMode?: 'Remote' | 'Hybrid' | 'On-site';
+  isPaid?: boolean;
+  eligibility?: string;
+  isSample?: boolean;
   tags: string[];
   description: string;
   requirements: string[];
@@ -326,7 +352,14 @@ export interface InternshipOpportunity {
   isFeatured?: boolean;
 }
 
-export type ApplicationStatus = 'Applied' | 'Interviewing' | 'Accepted' | 'Rejected';
+export type ApplicationStatus =
+  | 'Saved'
+  | 'Applied'
+  | 'Interview'
+  | 'Selected'
+  | 'Rejected'
+  | 'Interviewing'
+  | 'Accepted';
 
 export interface ApplicationRound {
   name: string;
