@@ -21,7 +21,7 @@ Smart Study Buddy unifies multi-degree curriculum navigation, faculty-curated PD
 ### Student Experience (`/dashboard`)
 - **Multi-Degree Curriculum Explorer:** Dynamic degree, specialization, and semester selection synchronized with MongoDB (`degrees`, `subjects`, `semesterconfigs`) with live counts of attached notes and PYQs.
 - **PDF Notes Hub & Embedded Viewer:** Search and filter faculty-uploaded PDFs and markdown notes by degree, specialization, semester, subject, module, and format; preview PDFs inline and download directly.
-- **Previous Year Questions (PYQ) Archive:** Filterable by degree, semester, subject, exam year, and exam type (`End-Sem`, `Mid-Sem`, `Supplementary`, `Internal`, `Practical`), separated clearly from simulated AI practice papers.
+- **Previous Year Questions (PYQ) Archive & Community Contributions:** Filterable by degree, semester, subject, exam year, and exam type (`End-Sem`, `Mid-Sem`, `Supplementary`, `Internal`, `Practical`), separated clearly from simulated AI practice papers. Authenticated students can contribute past question papers through an AI-screened, quarantine-first pipeline featuring PDF structural inspection, SHA-256 duplicate checks, prompt-injection/privacy guards, source provenance labels (`Faculty Uploaded`, `Community Contributed · AI Screened`, `Admin Reviewed`), report triage, and a personal `My Contributions` status tracker.
 - **Verified Learning Resources:** Curated videos, YouTube playlists (with embedded derivation), documentation, and reference books organized by subject.
 - **Context-Aware Gemini AI Study Suite:**
   - **AI Academic Tutor:** Multi-turn chat retaining user and assistant history with degree, specialization, semester, and syllabus context.
@@ -40,7 +40,7 @@ Smart Study Buddy unifies multi-degree curriculum navigation, faculty-curated PD
 
 ### Admin Portal (`/admin/login`, `/admin/dashboard`)
 - **Live Analytics Overview:** Real MongoDB totals across students (active/suspended), degrees, specializations, subjects, PDF notes, PYQs, resources, coding problems, internships, roadmaps, and AI telemetry.
-- **Academic & Content Management:** Full CRUD with duplicate prevention (`409`) and linked-content deletion guards (`409`), plus PDF upload validation (`.pdf` MIME/extension + `%PDF-` magic bytes, up to 50 MB).
+- **Academic & Content Management:** Full CRUD with duplicate prevention (`409`) and linked-content deletion guards (`409`), PDF upload validation (`.pdf` MIME/extension, `%PDF-` magic bytes, and structural `pdf-lib` validation up to 50 MB), plus a Community PYQ Moderation Queue (auto-publish toggle, private quarantine preview, metadata edits, approve/reject/unpublish, report resolution, and PYQ audit logs).
 - **Student Governance & Telemetry:** Paginated student directory with suspend/activate enforcement (`403` block on suspended accounts), persistent `adminauditlogs`, and `aiusagelogs` operational metrics.
 
 ---
@@ -67,7 +67,7 @@ Express Server (server.ts)
    ├── Auth, RBAC, Validation & Rate Limiters
    ├── Gemini AI Service (src/services/geminiService.ts) ──► Google Gemini API
    ├── Piston Execution Adapter (/api/code/*) ───────────────► External/Self-Hosted Piston
-   └── Mongoose ODM (src/models/schemas.ts) ─────────────────► MongoDB (22 Collections)
+   └── Mongoose ODM (src/models/schemas.ts) ─────────────────► MongoDB (24 Collections)
 ```
 
 For full architectural details, see [ARCHITECTURE.md](./ARCHITECTURE.md).

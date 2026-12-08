@@ -1,6 +1,6 @@
 # Database Schema Documentation — Smart Study Buddy
 
-All persistent data is managed with **Mongoose 9** (`src/models/schemas.ts`) backed by MongoDB (22 canonical collections). Every user-owned collection scopes queries and mutations by authenticated `userId` (`req.user.id`).
+All persistent data is managed with **Mongoose 9** (`src/models/schemas.ts`) backed by MongoDB (24 canonical collections). Every user-owned collection scopes queries and mutations by authenticated `userId` (`req.user.id`).
 
 ---
 
@@ -14,7 +14,9 @@ All persistent data is managed with **Mongoose 9** (`src/models/schemas.ts`) bac
 | `subjects` | `SubjectModel` | Syllabus units, credits, topics, and track mapping | `id`, `subjectId`, `degreeId`, `specializationId`, `semester` |
 | `notes` | `NoteModel` | Rich markdown notes & seeded sample PDF note references | `id`, `noteId`, `subjectId`, `degreeId`, `semester` |
 | `pdfnotes` | `PdfNoteModel` | Admin-uploaded PDF Notes metadata (`fileUrl`, `fileSize`, `module`) | `_id`, `subjectId` |
-| `pyqs` | `PyqModel` | Previous Year Question Papers (`examYear`, `examType`, `fileUrl`) | `id` (unique), `degreeId`, `semester`, `subjectId`, `examYear`, `examType` |
+| `pyqs` | `PyqModel` | Published PYQs (`examYear`, `examType`, `sourceType`, `universityName`, `fileHash`, `fileUrl`) | `id` (unique), `degreeId`, `semester`, `subjectId`, `fileHash` |
+| `pyqcontributions` | `PyqContributionModel` | Quarantined student PYQ submissions, AI screening findings & moderation trail | `id` (unique), `contributorId`, `status`, `fileHash`, `submittedAt` |
+| `pyqreports` | `PyqReportModel` | Student-submitted issue reports on published PYQs & triage status | `id` (unique), `pyqId`, `reporterId`, `status` |
 | `resources` | `ResourceModel` | External learning links, reference books, and derived YouTube embeds | `id`, `resourceId`, `subjectId`, `degreeId`, `semester` |
 | `quizzes` | `QuizModel` | Curated and AI-generated MCQ question sets | `id` (unique), `subjectId`, `degreeId` |
 | `quizresults` | `QuizResultModel` | Student quiz attempt history and percentage scores | `id` (unique), `userId`, `quizId` |

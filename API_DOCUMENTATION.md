@@ -38,7 +38,13 @@
 | `GET` | `/api/subjects` / `/api/subjects/:id` | Public | List or inspect subjects |
 | `GET` | `/api/notes` | Public | Combined markdown & faculty PDF notes with search, subject, degree, semester, module filters |
 | `POST` | `/api/notes/:id/like` | Student JWT | Increment note like counter |
-| `GET` | `/api/pyqs` | Public | Search/filter PYQ papers by `degreeId`, `semester`, `subjectId`, `examYear`, `examType` |
+| `GET` | `/api/pyqs` | Public | Search/filter published PYQ papers by `degreeId`, `semester`, `subjectId`, `examYear`, `examType` (redacts emails/internal paths) |
+| `POST` | `/api/pyqs/contribute` | Student JWT | Submit PDF question paper to private quarantine for structural, duplicate & Gemini verification (`multipart/form-data`, rate-limited) |
+| `GET` | `/api/pyqs/my-contributions` | Student JWT | List authenticated student's PYQ contributions and status summary stats |
+| `GET` | `/api/pyq-contributions/:id/file` | Owner / Admin JWT | Stream private quarantined PDF (`403` to other users; `/uploads/_quarantine/*` blocked with `403`) |
+| `PUT` / `DELETE` | `/api/pyq-contributions/:id` | Student JWT (Owner) | Edit metadata (non-published only) or withdraw submission (`409` if already published) |
+| `POST` | `/api/pyq-contributions/:id/retry` | Student JWT (Owner) | Safely retry AI screening for `Pending Verification` / `Verification Failed` contributions |
+| `POST` | `/api/pyqs/:id/report` | Student JWT | Report an issue (e.g. wrong subject, blurry scan, privacy concern) on a published PYQ |
 | `GET` | `/api/resources` | Public | Search/filter learning resources |
 | `GET` | `/api/roadmaps` | Public | List career roadmaps (`degreeId` filter optional) |
 | `GET` / `PUT` | `/api/roadmaps/progress` | Student JWT | Fetch or persist student milestone completion |
@@ -101,6 +107,7 @@ All AI endpoints return sanitized errors cleanly (`503 AI_NOT_CONFIGURED` if `GE
 - **Analytics & Governance:** `GET /api/admin/analytics`, `GET /api/admin/ai-monitoring`, `GET /api/admin/audit-logs`, `GET /api/admin/students`, `PATCH /api/admin/students/:id/status`, `DELETE /api/admin/students/:id`
 - **Degrees & Semesters:** `GET/POST/PUT/DELETE /api/admin/degrees` & `/api/admin/semesters` (duplicate checks + linked deletion `409` guards)
 - **Subjects, Notes, PYQs, Resources & Roadmaps:** CRUD on `/api/admin/subjects`, `/api/admin/resources`, `/api/admin/roadmaps`, multipart upload + edit/delete on `/api/admin/notes/upload` (`/api/admin/notes/:id`) and `/api/admin/pyqs/upload` (`/api/admin/pyqs/:id`)
+- **Community PYQ Moderation & Reports:** `GET/PUT /api/admin/pyqs/settings` (auto-publish toggle), `GET /api/admin/pyq-contributions`, `PUT /api/admin/pyq-contributions/:id/metadata`, `POST /api/admin/pyq-contributions/:id/approve`, `POST /api/admin/pyq-contributions/:id/reject`, `POST /api/admin/pyqs/:id/unpublish`, `GET /api/admin/pyq-reports`, `PATCH /api/admin/pyq-reports/:id`
 - **Coding & Internships:** `GET/POST/PUT/DELETE /api/admin/problems` & `/api/admin/internships`
 
 Unknown `/api/*` paths in production return `404 { "error": "API endpoint not found." }`.

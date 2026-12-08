@@ -25,7 +25,7 @@
 | **Student Auth, RBAC & Profile** | Complete | Registration, fail-closed `503` without DB in prod, `401`/`403` guards | **Deployment-Ready** |
 | **Admin Portal & Tables** | Complete | Chrome CDP Dashboard & `Student Directory` table (`1920px` + `360px`), Phase 8 CRUD/audit | **Deployment-Ready** |
 | **Curriculum & Semesters** | Complete | MongoDB `degrees`, `subjects`, `semesterconfigs` (`32` configs synced cleanly) | **Deployment-Ready** |
-| **PDF Notes Hub & PYQ Archive** | Complete | Admin upload (`201`), non-PDF rejection (`400`), search/filter, download (`%PDF-`), Chrome viewer modal | **Deployment-Ready (needs `UPLOADS_DIR` volume for durable cloud uploads)** |
+| **PDF Notes Hub & PYQ Archive** | Complete | Admin upload (`201`), non-PDF rejection (`400`), search/filter, download (`%PDF-`), plus 15 e2e Community PYQ checks (AI screening, SHA-256/near-dup, quarantine `403`, privacy/prompt-injection guards, moderation, outage retry, restart persistence) | **Deployment-Ready (needs `UPLOADS_DIR` volume for durable cloud uploads)** |
 | **Learning Resources & Roadmaps** | Complete | Verified APIs & UI routes | **Deployment-Ready** |
 | **Gemini AI Suite (All 8 Endpoints)** | Complete | All 8 endpoints returned live `HTTP 200` against `gemini-3.5-flash-lite` | **Deployment-Ready (requires `GEMINI_API_KEY`)** |
 | **Pomodoro, To-Do & Study Planner** | Complete | Duplicate session guard (`201` -> `200 dup`), To-Do CRUD, Pomodoro reload restore, Notification/Audio API checks | **Deployment-Ready** |
