@@ -38,6 +38,9 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   const [pdfStatus, setPdfStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [pdfError, setPdfError] = useState<string>('');
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [privateBlobUrl, setPrivateBlobUrl] = useState<string | null>(null);
+
+  const isPrivateContributionFile = Boolean(note?.downloadUrl?.startsWith('/api/pyq-contributions/'));
 
   useEffect(() => {
     setZoomLevel(100);
@@ -45,16 +48,34 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     setLiked(false);
     setPdfError('');
 
+    let createdBlobUrl: string | null = null;
+
     if (!note || note.fileType !== 'pdf' || !note.downloadUrl) {
+      setPrivateBlobUrl(null);
       setPdfStatus('ready');
       return;
     }
 
     const controller = new AbortController();
     setPdfStatus('loading');
+    setPrivateBlobUrl(null);
+
+    const token = (() => {
+      try {
+        return JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || '';
+      } catch {
+        return '';
+      }
+    })();
+
+    const headers: Record<string, string> = isPrivateContributionFile
+      ? token
+        ? { Authorization: `Bearer ${token}` }
+        : {}
+      : { Range: 'bytes=0-1023' };
 
     fetch(note.downloadUrl, {
-      headers: { Range: 'bytes=0-1023' },
+      headers,
       signal: controller.signal
     })
       .then(async (res) => {
@@ -65,6 +86,23 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
         if (contentType.includes('text/html') || contentType.includes('application/json')) {
           throw new Error('The requested PDF file is unavailable or returned a non-PDF response.');
         }
+
+        if (isPrivateContributionFile) {
+          const blob = await res.blob();
+          const headText = await blob.slice(0, 5).text();
+          if (blob.size < 64 || headText !== '%PDF-') {
+            throw new Error('This file does not appear to be a valid readable PDF document.');
+          }
+          createdBlobUrl = URL.createObjectURL(blob);
+          if (!controller.signal.aborted) {
+            setPrivateBlobUrl(createdBlobUrl);
+            setPdfStatus('ready');
+          } else {
+            URL.revokeObjectURL(createdBlobUrl);
+          }
+          return;
+        }
+
         const chunk = new Uint8Array(await res.arrayBuffer());
         const signature = String.fromCharCode(...chunk.slice(0, 5));
         if (chunk.length < 64 || signature !== '%PDF-') {
@@ -80,12 +118,18 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
         setPdfStatus('error');
       });
 
-    return () => controller.abort();
-  }, [note?.id, note?.fileType, note?.downloadUrl, reloadNonce]);
+    return () => {
+      controller.abort();
+      if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
+    };
+  }, [note?.id, note?.fileType, note?.downloadUrl, isPrivateContributionFile, reloadNonce]);
 
   if (!note) return null;
 
-  const pdfDownloadUrl = note.downloadUrl
+  const pdfRenderSrc = privateBlobUrl || note.downloadUrl;
+  const pdfDownloadUrl = privateBlobUrl
+    ? privateBlobUrl
+    : note.downloadUrl
     ? `${note.downloadUrl}${note.downloadUrl.includes('?') ? '&' : '?'}download=1`
     : undefined;
 
@@ -190,9 +234,9 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
               {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Share2 className="h-4 w-4" />}
             </button>
 
-            {note.fileType === 'pdf' && note.downloadUrl && (
+            {note.fileType === 'pdf' && pdfRenderSrc && !isPrivateContributionFile && (
               <a
-                href={note.downloadUrl}
+                href={pdfRenderSrc}
                 target="_blank"
                 rel="noreferrer"
                 className="hidden sm:inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
@@ -297,9 +341,9 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                       </div>
                     )}
                     <iframe
-                      key={`${note.id}-${zoomLevel}-${reloadNonce}`}
+                      key={`${note.id}-${zoomLevel}-${reloadNonce}-${Boolean(privateBlobUrl)}`}
                       title={note.title}
-                      src={`${note.downloadUrl}#zoom=${zoomLevel}&view=FitH`}
+                      src={pdfRenderSrc ? `${pdfRenderSrc}#zoom=${zoomLevel}&view=FitH` : undefined}
                       onLoad={() => setPdfStatus((prev) => (prev === 'error' ? 'error' : 'ready'))}
                       onError={() => {
                         setPdfError('Browser PDF plugin could not render this frame.');
@@ -314,14 +358,16 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                     Uploaded by {note.authorName}
                   </span>
                   <div className="flex items-center gap-3">
-                    <a
-                      href={note.downloadUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:underline dark:text-indigo-400"
-                    >
-                      Open PDF in New Tab <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
+                    {pdfRenderSrc && !isPrivateContributionFile && (
+                      <a
+                        href={pdfRenderSrc}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-bold text-indigo-600 hover:underline dark:text-indigo-400"
+                      >
+                        Open PDF in New Tab <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
                     <a
                       href={pdfDownloadUrl}
                       download={`${note.title.replace(/\s+/g, '_')}.pdf`}
