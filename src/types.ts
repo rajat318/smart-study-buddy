@@ -96,9 +96,71 @@ export interface Note {
 
 export type PyqExamType = 'End-Sem' | 'Mid-Sem' | 'Supplementary' | 'Internal' | 'Practical';
 
-export interface PyqPaper {
+export type PyqSourceType =
+  | 'Faculty Uploaded'
+  | 'Community Contributed · AI Screened'
+  | 'Admin Reviewed';
+
+export type PyqContributionStatus =
+  | 'Pending Verification'
+  | 'AI Verifying'
+  | 'AI Verified'
+  | 'Under Admin Review'
+  | 'Published'
+  | 'Rejected'
+  | 'Verification Failed';
+
+export interface PyqAiVerificationResult {
+  isQuestionPaper: boolean;
+  isScanned: boolean;
+  extractedMetadata: {
+    universityName: string | null;
+    degree: string | null;
+    semester: number | null;
+    subjectName: string | null;
+    subjectCode: string | null;
+    examYear: number | null;
+    examType: string | null;
+    totalMarks: number | null;
+    examDuration: string | null;
+    questionCount: number | null;
+    structureSummary: string;
+  };
+  metadataMatches: {
+    subjectMatch: boolean;
+    semesterMatch: boolean;
+    degreeMatch: boolean;
+    examYearMatch: boolean;
+    examTypeMatch: boolean;
+    mismatchDetails: string[];
+  };
+  readability: 'clear' | 'partial' | 'unreadable';
+  completeness: 'complete' | 'partial' | 'incomplete';
+  duplicateRisk: 'none' | 'low' | 'medium' | 'high';
+  privacyRisk: {
+    detected: boolean;
+    findings: string[];
+  };
+  suspiciousSignals: string[];
+  verificationDecision: 'approve_candidate' | 'manual_review' | 'reject';
+  reasons: string[];
+  requiresManualReview: boolean;
+}
+
+export interface PyqModerationEvent {
+  action: string;
+  actorRole: 'system' | 'student' | 'admin';
+  actorLabel: string;
+  reason?: string;
+  timestamp: string;
+}
+
+export interface PyqContribution {
   id: string;
-  title: string;
+  contributorId: string;
+  contributorName: string;
+  shareAttributionConsent: boolean;
+  universityName: string;
   degreeId: DegreeId;
   specializationId?: string;
   semester: number;
@@ -107,6 +169,58 @@ export interface PyqPaper {
   subjectCode?: string;
   examYear: number;
   examType: PyqExamType;
+  title: string;
+  description?: string;
+  permissionConfirmed: boolean;
+  fileHash: string;
+  originalFileName: string;
+  fileSize: string;
+  pageCount: number;
+  status: PyqContributionStatus;
+  aiFindings?: PyqAiVerificationResult | null;
+  duplicateMatch?: {
+    matchedId?: string;
+    matchedTitle?: string;
+    reason?: string;
+  } | null;
+  rejectionReason?: string;
+  requestedCorrections?: string;
+  retryable?: boolean;
+  publishedPyqId?: string;
+  submittedAt: string;
+  verifiedAt?: string;
+  publishedAt?: string;
+  moderationHistory: PyqModerationEvent[];
+}
+
+export interface PyqReport {
+  id: string;
+  pyqId: string;
+  pyqTitle: string;
+  reporterId: string;
+  reason: string;
+  details?: string;
+  status: 'Open' | 'Resolved' | 'Dismissed';
+  resolutionNote?: string;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface PyqPaper {
+  id: string;
+  title: string;
+  universityName?: string;
+  degreeId: DegreeId;
+  specializationId?: string;
+  semester: number;
+  subjectId: string;
+  subjectName: string;
+  subjectCode?: string;
+  examYear: number;
+  examType: PyqExamType;
+  sourceType?: PyqSourceType;
+  contributorName?: string;
+  description?: string;
   fileUrl: string;
   fileName: string;
   fileSize: string;

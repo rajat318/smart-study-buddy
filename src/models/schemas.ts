@@ -13,6 +13,8 @@ import {
   StudyPlan as StudyPlanType,
   CodeSubmission as CodeSubmissionType,
   PyqPaper as PyqPaperType,
+  PyqContribution as PyqContributionType,
+  PyqReport as PyqReportType,
   CareerRoadmap as CareerRoadmapType,
   Semester as SemesterType
 } from '../types';
@@ -230,12 +232,18 @@ export const PdfNoteSchema = new Schema<IPdfNoteDocument>(
 
 export interface IPyqDocument extends Omit<PyqPaperType, 'id'>, Document {
   id: string;
+  fileHash?: string;
+  contributorId?: string;
+  shareAttributionConsent?: boolean;
+  contributionId?: string;
+  publishedAt?: string;
 }
 
 export const PyqSchema = new Schema<IPyqDocument>(
   {
     id: { type: String, required: true, unique: true, index: true },
     title: { type: String, required: true, trim: true },
+    universityName: { type: String, default: '' },
     degreeId: { type: String, required: true, index: true },
     specializationId: { type: String, default: 'all' },
     semester: { type: Number, required: true, min: 1, max: 10, index: true },
@@ -249,13 +257,139 @@ export const PyqSchema = new Schema<IPyqDocument>(
       required: true,
       index: true
     },
+    sourceType: {
+      type: String,
+      enum: ['Faculty Uploaded', 'Community Contributed · AI Screened', 'Admin Reviewed'],
+      default: 'Faculty Uploaded',
+      index: true
+    },
+    contributorId: { type: String, index: true },
+    contributorName: { type: String },
+    shareAttributionConsent: { type: Boolean, default: false },
+    description: { type: String, default: '' },
+    fileHash: { type: String, index: true },
+    contributionId: { type: String, index: true },
     fileUrl: { type: String, required: true },
     fileName: { type: String, required: true },
     fileSize: { type: String, required: true },
     uploadedBy: { type: String, required: true },
-    uploadedAt: { type: String, required: true }
+    uploadedAt: { type: String, required: true },
+    publishedAt: { type: String }
   },
   { collection: 'pyqs', timestamps: true, toJSON: normalizeJson }
+);
+
+export interface IPyqContributionDocument extends Omit<PyqContributionType, 'id'>, Document {
+  id: string;
+  quarantineFileName: string;
+  extractedTextSnippet?: string;
+}
+
+export const PyqContributionSchema = new Schema<IPyqContributionDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    contributorId: { type: String, required: true, index: true },
+    contributorName: { type: String, required: true },
+    shareAttributionConsent: { type: Boolean, default: false },
+    universityName: { type: String, required: true, trim: true },
+    degreeId: { type: String, required: true, index: true },
+    specializationId: { type: String, default: 'all' },
+    semester: { type: Number, required: true, min: 1, max: 10, index: true },
+    subjectId: { type: String, required: true, index: true },
+    subjectName: { type: String, default: 'Academic Subject' },
+    subjectCode: { type: String, default: '' },
+    examYear: { type: Number, required: true, min: 1990, max: 2100, index: true },
+    examType: {
+      type: String,
+      enum: ['End-Sem', 'Mid-Sem', 'Supplementary', 'Internal', 'Practical'],
+      required: true
+    },
+    title: { type: String, required: true, trim: true },
+    description: { type: String, default: '' },
+    permissionConfirmed: { type: Boolean, required: true, default: false },
+    fileHash: { type: String, required: true, index: true },
+    quarantineFileName: { type: String, required: true },
+    originalFileName: { type: String, required: true },
+    fileSize: { type: String, required: true },
+    pageCount: { type: Number, required: true, default: 1 },
+    extractedTextSnippet: { type: String, default: '' },
+    status: {
+      type: String,
+      enum: [
+        'Pending Verification',
+        'AI Verifying',
+        'AI Verified',
+        'Under Admin Review',
+        'Published',
+        'Rejected',
+        'Verification Failed'
+      ],
+      default: 'Pending Verification',
+      index: true
+    },
+    aiFindings: Schema.Types.Mixed,
+    duplicateMatch: {
+      matchedId: { type: String },
+      matchedTitle: { type: String },
+      reason: { type: String }
+    },
+    rejectionReason: { type: String },
+    requestedCorrections: { type: String },
+    retryable: { type: Boolean, default: false },
+    publishedPyqId: { type: String, index: true },
+    submittedAt: { type: String, required: true, index: true },
+    verifiedAt: { type: String },
+    publishedAt: { type: String },
+    moderationHistory: [
+      {
+        action: { type: String, required: true },
+        actorRole: { type: String, enum: ['system', 'student', 'admin'], required: true },
+        actorLabel: { type: String, required: true },
+        reason: { type: String },
+        timestamp: { type: String, required: true }
+      }
+    ]
+  },
+  {
+    collection: 'pyqcontributions',
+    timestamps: true,
+    toJSON: {
+      virtuals: true,
+      transform: (_doc: any, ret: any) => {
+        ret.id = ret.id || (ret._id ? ret._id.toString() : undefined);
+        delete ret._id;
+        delete ret.__v;
+        delete ret.quarantineFileName;
+        delete ret.extractedTextSnippet;
+        return ret;
+      }
+    }
+  }
+);
+
+export interface IPyqReportDocument extends Omit<PyqReportType, 'id'>, Document {
+  id: string;
+}
+
+export const PyqReportSchema = new Schema<IPyqReportDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    pyqId: { type: String, required: true, index: true },
+    pyqTitle: { type: String, required: true },
+    reporterId: { type: String, required: true, index: true },
+    reason: { type: String, required: true },
+    details: { type: String, default: '' },
+    status: {
+      type: String,
+      enum: ['Open', 'Resolved', 'Dismissed'],
+      default: 'Open',
+      index: true
+    },
+    resolutionNote: { type: String },
+    createdAt: { type: String, required: true, index: true },
+    resolvedAt: { type: String }
+  },
+  { collection: 'pyqreports', timestamps: true, toJSON: normalizeJson }
 );
 
 // ==========================================
@@ -616,6 +750,13 @@ export const PdfNoteModel: Model<IPdfNoteDocument> =
 
 export const PyqModel: Model<IPyqDocument> =
   mongoose.models.Pyq || mongoose.model<IPyqDocument>('Pyq', PyqSchema);
+
+export const PyqContributionModel: Model<IPyqContributionDocument> =
+  mongoose.models.PyqContribution ||
+  mongoose.model<IPyqContributionDocument>('PyqContribution', PyqContributionSchema);
+
+export const PyqReportModel: Model<IPyqReportDocument> =
+  mongoose.models.PyqReport || mongoose.model<IPyqReportDocument>('PyqReport', PyqReportSchema);
 
 export const TodoModel: Model<ITodoDocument> =
   mongoose.models.Todo || mongoose.model<ITodoDocument>('Todo', TodoSchema);

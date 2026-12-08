@@ -1,10 +1,20 @@
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { PDFDocument, PDFName, PDFRawStream, StandardFonts, rgb } from 'pdf-lib';
 
 export interface PdfValidationResult {
   valid: boolean;
   pageCount: number;
   byteSize: number;
   error?: string;
+}
+
+export interface PdfInspectionResult extends PdfValidationResult {
+  sha256: string;
+  isEncrypted: boolean;
+  isScannedLikely: boolean;
+  imageObjectCount: number;
+  extractedTextSnippet: string;
 }
 
 export interface SamplePdfMetadata {
@@ -97,6 +107,161 @@ export const validatePdfBuffer = async (buffer: Buffer): Promise<PdfValidationRe
       pageCount: 0,
       byteSize: buffer.length,
       error: err?.message || 'PDF structure could not be parsed cleanly.'
+    };
+  }
+};
+
+/**
+ * Extracts readable ASCII text operators from uncompressed or Flate-compressed PDF streams.
+ */
+const extractPdfStreamStrings = (rawStreamText: string): string => {
+  const chunks: string[] = [];
+  const regex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*T[jJ]?/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(rawStreamText)) !== null) {
+    const cleaned = match[1]
+      .replace(/\\([()\\])/g, '$1')
+      .replace(/\\n/g, ' ')
+      .replace(/[^\x20-\x7E]/g, ' ')
+      .trim();
+    if (cleaned.length >= 2) chunks.push(cleaned);
+    if (chunks.join(' ').length > 6000) break;
+  }
+  return chunks.join(' ').replace(/\s+/g, ' ').trim();
+};
+
+/**
+ * Computes normalized Jaccard similarity across distinct 3+ char alphanumeric words.
+ */
+export const computeTokenSimilarity = (a: string, b: string): number => {
+  const tokenize = (txt: string) =>
+    new Set(
+      (txt || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3)
+    );
+  const setA = tokenize(a);
+  const setB = tokenize(b);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let intersection = 0;
+  for (const w of setA) {
+    if (setB.has(w)) intersection++;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union > 0 ? intersection / union : 0;
+};
+
+/**
+ * Deeply validates PDF structure, detects encryption, counts image XObjects
+ * for scanned-PDF detection, computes SHA-256 hash, and extracts text snippets.
+ */
+export const inspectPdfDocument = async (buffer: Buffer): Promise<PdfInspectionResult> => {
+  const sha256 = crypto.createHash('sha256').update(buffer || Buffer.alloc(0)).digest('hex');
+
+  if (!Buffer.isBuffer(buffer) || buffer.length < 64) {
+    return {
+      valid: false,
+      pageCount: 0,
+      byteSize: buffer?.length || 0,
+      sha256,
+      isEncrypted: false,
+      isScannedLikely: false,
+      imageObjectCount: 0,
+      extractedTextSnippet: '',
+      error: 'File is empty or too small to be a valid PDF document.'
+    };
+  }
+
+  const headerIndex = buffer.subarray(0, 1024).toString('latin1').indexOf('%PDF-');
+  if (headerIndex !== 0) {
+    return {
+      valid: false,
+      pageCount: 0,
+      byteSize: buffer.length,
+      sha256,
+      isEncrypted: false,
+      isScannedLikely: false,
+      imageObjectCount: 0,
+      extractedTextSnippet: '',
+      error: 'Missing valid %PDF- file signature.'
+    };
+  }
+
+  try {
+    const doc = await PDFDocument.load(buffer, { ignoreEncryption: false });
+    const pageCount = doc.getPageCount();
+    if (pageCount < 1) {
+      return {
+        valid: false,
+        pageCount: 0,
+        byteSize: buffer.length,
+        sha256,
+        isEncrypted: false,
+        isScannedLikely: false,
+        imageObjectCount: 0,
+        extractedTextSnippet: '',
+        error: 'PDF contains zero readable pages.'
+      };
+    }
+
+    let imageObjectCount = 0;
+    const textParts: string[] = [];
+
+    for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+      if (obj instanceof PDFRawStream) {
+        const dict = obj.dict;
+        const subtype = dict.get(PDFName.of('Subtype'));
+        if (subtype && subtype.toString() === '/Image') {
+          imageObjectCount += 1;
+          continue;
+        }
+        try {
+          const filter = dict.get(PDFName.of('Filter'));
+          let decoded: Buffer = Buffer.from(obj.contents);
+          if (filter && filter.toString().includes('FlateDecode')) {
+            decoded = zlib.inflateSync(decoded);
+          }
+          const extracted = extractPdfStreamStrings(decoded.toString('latin1'));
+          if (extracted) {
+            textParts.push(extracted);
+          }
+        } catch {
+          // Ignore non-text binary streams cleanly
+        }
+      }
+      if (textParts.join(' ').length > 6000) break;
+    }
+
+    const extractedTextSnippet = textParts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 6000);
+    const isScannedLikely = imageObjectCount > 0 && extractedTextSnippet.length < 40;
+
+    return {
+      valid: true,
+      pageCount,
+      byteSize: buffer.length,
+      sha256,
+      isEncrypted: false,
+      isScannedLikely,
+      imageObjectCount,
+      extractedTextSnippet
+    };
+  } catch (err: any) {
+    const rawMsg = String(err?.message || '');
+    const isEncrypted = /encrypt|password/i.test(rawMsg);
+    return {
+      valid: false,
+      pageCount: 0,
+      byteSize: buffer.length,
+      sha256,
+      isEncrypted,
+      isScannedLikely: false,
+      imageObjectCount: 0,
+      extractedTextSnippet: '',
+      error: isEncrypted
+        ? 'Encrypted or password-protected PDFs cannot be verified. Please upload an unlocked PDF.'
+        : rawMsg || 'PDF structure appears corrupted or unreadable.'
     };
   }
 };
