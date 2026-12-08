@@ -1,0 +1,962 @@
+import React, { useState, useEffect, useRef } from 'react';
+import Editor from '@monaco-editor/react';
+import { 
+  Play, 
+  Send, 
+  Sparkles, 
+  RotateCcw, 
+  Sun, 
+  Moon, 
+  Terminal as TerminalIcon, 
+  CheckCircle2, 
+  XCircle, 
+  Clock, 
+  HardDrive, 
+  AlertTriangle, 
+  HelpCircle, 
+  Lightbulb, 
+  Cpu, 
+  ChevronDown, 
+  Maximize2, 
+  Minimize2,
+  Copy,
+  Check,
+  Zap,
+  Code2,
+  Layers,
+  Search,
+  BookOpen
+} from 'lucide-react';
+import { 
+  Problem, 
+  CodeLanguage, 
+  ExecutionResult, 
+  AiCodeHelpResponse, 
+  AiCodeHelpAction, 
+  Degree 
+} from '../types';
+import { CURATED_CODING_PROBLEMS } from '../data/codingArenaData';
+
+interface CodingArenaProps {
+  selectedDegree?: Degree;
+  onOpenAiTutor?: () => void;
+}
+
+export const CodingArena: React.FC<CodingArenaProps> = ({
+  selectedDegree,
+  onOpenAiTutor
+}) => {
+  // Problems State
+  const [problems, setProblems] = useState<Problem[]>(CURATED_CODING_PROBLEMS);
+  const [selectedProblemId, setSelectedProblemId] = useState<string>(CURATED_CODING_PROBLEMS[0].id);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [difficultyFilter, setDifficultyFilter] = useState<string>('all');
+  
+  // Editor State
+  const [language, setLanguage] = useState<CodeLanguage>('python');
+  const [theme, setTheme] = useState<'vs-dark' | 'light'>('vs-dark');
+  const [fontSize, setFontSize] = useState<number>(14);
+  const [code, setCode] = useState<string>('');
+  const [copiedCode, setCopiedCode] = useState<boolean>(false);
+
+  // Execution & Terminal State
+  const [activeTab, setActiveTab] = useState<'testcases' | 'custom-stdin' | 'terminal' | 'ai-mentor'>('testcases');
+  const [customStdin, setCustomStdin] = useState<string>('');
+  const [selectedTestCaseIndex, setSelectedTestCaseIndex] = useState<number>(0);
+  const [isRunning, setIsRunning] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [executionResult, setExecutionResult] = useState<ExecutionResult | null>(null);
+
+  // AI Assistant State
+  const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
+  const [aiResponse, setAiResponse] = useState<AiCodeHelpResponse | null>(null);
+  const [showHintIndex, setShowHintIndex] = useState<number | null>(null);
+  const [submissionCelebration, setSubmissionCelebration] = useState<boolean>(false);
+
+  // Current problem
+  const currentProblem = problems.find((p) => p.id === selectedProblemId) || problems[0];
+
+  // Sync editor code whenever current problem or language changes
+  useEffect(() => {
+    if (currentProblem && currentProblem.starterCode) {
+      const initialCode = currentProblem.starterCode[language] || `# Write your ${language} solution here`;
+      setCode(initialCode);
+    }
+    setExecutionResult(null);
+    setAiResponse(null);
+    setShowHintIndex(null);
+    setSubmissionCelebration(false);
+  }, [selectedProblemId, language]);
+
+  // Load custom problems from backend API on mount
+  useEffect(() => {
+    fetch('/api/coding/problems')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.problems && Array.isArray(data.problems) && data.problems.length > 0) {
+          setProblems(data.problems);
+        }
+      })
+      .catch((err) => console.log('Using local curated problems:', err));
+  }, []);
+
+  // Filtered problems list
+  const filteredProblems = problems.filter((p) => {
+    const matchesSearch = p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      p.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (p.tags && p.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase())));
+    const matchesDiff = difficultyFilter === 'all' || p.difficulty.toLowerCase() === difficultyFilter.toLowerCase();
+    return matchesSearch && matchesDiff;
+  });
+
+  // Handle Code Reset
+  const handleResetCode = () => {
+    if (currentProblem && currentProblem.starterCode) {
+      setCode(currentProblem.starterCode[language] || '');
+      setExecutionResult(null);
+    }
+  };
+
+  // Handle Copy Code
+  const handleCopyCode = () => {
+    navigator.clipboard.writeText(code);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2000);
+  };
+
+  // Run Code (Runs against first sample testcases or custom stdin)
+  const handleRunCode = async () => {
+    setIsRunning(true);
+    setActiveTab('testcases');
+    setSubmissionCelebration(false);
+
+    try {
+      const payload = {
+        language,
+        sourceCode: code,
+        problemId: currentProblem.id,
+        isSubmit: false,
+        stdin: activeTab === 'custom-stdin' && customStdin.trim() ? customStdin : undefined
+      };
+
+      const res = await fetch('/api/code/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await res.json();
+      if (data.result) {
+        setExecutionResult(data.result);
+        if (data.result.testCaseResults && data.result.testCaseResults.length > 0) {
+          const firstFail = data.result.testCaseResults.findIndex((r: any) => !r.passed);
+          setSelectedTestCaseIndex(firstFail >= 0 ? firstFail : 0);
+        }
+      } else if (data.error) {
+        setExecutionResult({
+          stdout: '',
+          stderr: data.error,
+          exitCode: 1,
+          executionTimeMs: 0,
+          memoryKb: 0,
+          status: 'Runtime Error'
+        });
+      }
+    } catch (err: any) {
+      setExecutionResult({
+        stdout: '',
+        stderr: `Network Error: ${err.message}`,
+        exitCode: 1,
+        executionTimeMs: 0,
+        memoryKb: 0,
+        status: 'Internal Error'
+      });
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  // Submit Solution (Evaluates all standard + hidden edge cases)
+  const handleSubmitCode = async () => {
+    setIsSubmitting(true);
+    setActiveTab('testcases');
+
+    try {
+      const payload = {
+        language,
+        sourceCode: code,
+        problemId: currentProblem.id,
+        isSubmit: true
+      };
+
+      const res = await fetch('/api/code/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await res.json();
+      if (data.result) {
+        setExecutionResult(data.result);
+        if (data.result.status === 'Accepted') {
+          setSubmissionCelebration(true);
+        }
+      }
+    } catch (err: any) {
+      console.error(err);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Call Gemini AI for Socratic Debugging, Complexity Analysis, or Hints
+  const handleAiHelp = async (action: AiCodeHelpAction) => {
+    setIsAiLoading(true);
+    setActiveTab('ai-mentor');
+
+    try {
+      const res = await fetch('/api/code/ai-help', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          code,
+          language,
+          problemTitle: currentProblem.title,
+          problemDescription: currentProblem.description,
+          errorLogs: executionResult?.stderr || undefined,
+          testCaseVerdict: executionResult ? `${executionResult.status} (${executionResult.passedTestCases || 0}/${executionResult.totalTestCases || 0} passed)` : undefined
+        })
+      });
+
+      const data = await res.json();
+      if (data.aiHelp) {
+        setAiResponse(data.aiHelp);
+      }
+    } catch (err: any) {
+      console.error(err);
+    } finally {
+      setIsAiLoading(false);
+    }
+  };
+
+  const getDifficultyColor = (diff: string) => {
+    switch (diff) {
+      case 'Easy':
+        return 'text-emerald-700 bg-emerald-50 border-emerald-200';
+      case 'Medium':
+        return 'text-amber-700 bg-amber-50 border-amber-200';
+      case 'Hard':
+        return 'text-rose-700 bg-rose-50 border-rose-200';
+      default:
+        return 'text-indigo-700 bg-indigo-50 border-indigo-200';
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Top Banner Header */}
+      <div className="bg-slate-900 text-white rounded-3xl p-5 sm:p-6 border border-slate-800 shadow-xl relative overflow-hidden">
+        <div className="absolute right-0 top-0 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
+        
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 relative z-10">
+          <div>
+            <div className="flex items-center gap-2 mb-2">
+              <span className="px-2.5 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-extrabold uppercase tracking-wider">
+                Interactive Coding Sandbox
+              </span>
+              <span className="px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold border border-slate-700">
+                BCA & B.Tech Arena
+              </span>
+              <span className="flex items-center gap-1 text-[11px] text-emerald-400 font-bold bg-emerald-950/60 px-2 py-0.5 rounded-md border border-emerald-800/60">
+                <Zap className="w-3 h-3 text-emerald-400" />
+                Live Execution Engine
+              </span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
+              In-Browser Coding & Practice Arena
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl mt-1 leading-relaxed">
+              Write, compile, and debug multi-language algorithms with standard I/O testing, Big-O complexity audits, and Socratic AI hints powered by Gemini 3.6 Flash.
+            </p>
+          </div>
+
+          {/* Quick Stats Pill */}
+          <div className="flex items-center gap-3 bg-white/5 border border-white/10 p-2.5 rounded-2xl">
+            <div className="text-center px-2">
+              <div className="text-xs text-slate-400 font-medium">Curated Problems</div>
+              <div className="text-base font-black text-white">{problems.length} Challenges</div>
+            </div>
+            <div className="w-px h-8 bg-white/10" />
+            <div className="text-center px-2">
+              <div className="text-xs text-slate-400 font-medium">Supported Languages</div>
+              <div className="text-base font-black text-indigo-300">C, C++, Java, Py, JS</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Grid: Problem Explorer + Monaco Editor & Terminal */}
+      <div className="flex flex-col gap-4 xl:grid xl:grid-cols-12">
+        
+        {/* LEFT COLUMN: Problem Explorer & Details (5 cols) */}
+        <div className="space-y-4 xl:col-span-5">
+          
+          {/* Problem Selector & Filter Bar */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-3 shadow-2xs">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                <Code2 className="w-3.5 h-3.5 text-indigo-600" />
+                Select Problem
+              </span>
+              
+              {/* Difficulty Filter */}
+              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold">
+                {['all', 'easy', 'medium', 'hard'].map((diff) => (
+                  <button
+                    key={diff}
+                    onClick={() => setDifficultyFilter(diff)}
+                    className={`px-2 py-0.5 rounded-md capitalize transition-all ${
+                      difficultyFilter === diff
+                        ? 'bg-white text-indigo-700 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    {diff}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Search Input */}
+            <div className="relative mb-2">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search DSA problems (e.g., Two Sum, DP, Sliding Window)..."
+                className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              />
+            </div>
+
+            {/* Problem Dropdown List */}
+            <div className="max-h-48 overflow-y-auto space-y-1 pr-1 custom-scrollbar">
+              {filteredProblems.map((prob) => {
+                const isSelected = prob.id === currentProblem.id;
+                return (
+                  <button
+                    key={prob.id}
+                    onClick={() => setSelectedProblemId(prob.id)}
+                    className={`w-full text-left p-2 rounded-xl text-xs transition-all flex items-center justify-between border ${
+                      isSelected
+                        ? 'bg-indigo-50 border-indigo-300 text-indigo-900 font-bold shadow-2xs'
+                        : 'hover:bg-slate-50 border-transparent text-slate-700 font-medium'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 truncate">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${
+                        prob.difficulty === 'Easy' ? 'bg-emerald-500' :
+                        prob.difficulty === 'Medium' ? 'bg-amber-500' : 'bg-rose-500'
+                      }`} />
+                      <span className="truncate">{prob.title}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${getDifficultyColor(prob.difficulty)}`}>
+                        {prob.difficulty}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Active Problem Statement Card */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-4 max-h-[640px] overflow-y-auto custom-scrollbar">
+            
+            {/* Header: Title & Meta */}
+            <div>
+              <div className="flex items-center gap-2 mb-1.5">
+                <span className={`text-xs font-bold px-2 py-0.5 rounded-md border ${getDifficultyColor(currentProblem.difficulty)}`}>
+                  {currentProblem.difficulty}
+                </span>
+                <span className="text-xs font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                  {currentProblem.category}
+                </span>
+                {currentProblem.acceptanceRate && (
+                  <span className="text-xs font-semibold text-slate-500">
+                    Acceptance: <strong className="text-slate-700">{currentProblem.acceptanceRate}</strong>
+                  </span>
+                )}
+              </div>
+              <h2 className="text-lg font-black text-slate-900 tracking-tight">
+                {currentProblem.title}
+              </h2>
+            </div>
+
+            {/* Problem Description */}
+            <div className="text-xs sm:text-sm text-slate-700 leading-relaxed space-y-2 whitespace-pre-line border-t border-slate-100 pt-3">
+              {currentProblem.description}
+            </div>
+
+            {/* Sample Input & Output */}
+            <div className="space-y-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-600 block">
+                Sample Test Example
+              </span>
+              <div className="bg-slate-900 text-slate-200 p-3 rounded-xl font-mono text-xs space-y-2">
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Input (stdin):</span>
+                  <pre className="text-emerald-400 whitespace-pre-wrap">{currentProblem.sampleInput}</pre>
+                </div>
+                <div className="border-t border-slate-800 pt-2">
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Expected Output (stdout):</span>
+                  <pre className="text-amber-300 whitespace-pre-wrap">{currentProblem.sampleOutput}</pre>
+                </div>
+              </div>
+            </div>
+
+            {/* Constraints */}
+            {currentProblem.constraints && currentProblem.constraints.length > 0 && (
+              <div className="space-y-1.5 bg-slate-50 p-3 rounded-xl border border-slate-200/80">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-600 block">
+                  Constraints & Limits
+                </span>
+                <ul className="list-disc list-inside text-xs text-slate-600 space-y-1 font-mono">
+                  {currentProblem.constraints.map((c, i) => (
+                    <li key={i}>{c}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Socratic Hints Accordion */}
+            {currentProblem.hints && currentProblem.hints.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                  <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
+                  Guided Hints ({currentProblem.hints.length})
+                </span>
+                <div className="space-y-1.5">
+                  {currentProblem.hints.map((hint, idx) => (
+                    <div key={idx} className="border border-amber-200/80 rounded-xl overflow-hidden bg-amber-50/40">
+                      <button
+                        onClick={() => setShowHintIndex(showHintIndex === idx ? null : idx)}
+                        className="w-full text-left px-3 py-2 text-xs font-bold text-amber-900 flex items-center justify-between"
+                      >
+                        <span>Hint {idx + 1}</span>
+                        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showHintIndex === idx ? 'rotate-180' : ''}`} />
+                      </button>
+                      {showHintIndex === idx && (
+                        <div className="px-3 pb-2.5 text-xs text-amber-800 border-t border-amber-200/60 pt-2 leading-relaxed">
+                          {hint}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Tags */}
+            {currentProblem.tags && currentProblem.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-2">
+                {currentProblem.tags.map((t, i) => (
+                  <span key={i} className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                    #{t}
+                  </span>
+                ))}
+              </div>
+            )}
+
+          </div>
+
+        </div>
+
+        {/* RIGHT COLUMN: Monaco Editor + Interactive Terminal (7 cols) */}
+        <div className="space-y-4 xl:col-span-7">
+          
+          {/* Monaco Editor Container */}
+          <div className="bg-slate-900 rounded-2xl border border-slate-800 shadow-md overflow-hidden flex flex-col">
+            
+            {/* Editor Toolbar */}
+            <div className="bg-slate-950 px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+              
+              {/* Language Selector */}
+              <div className="flex items-center gap-2">
+                <Code2 className="w-4 h-4 text-indigo-400" />
+                <select
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value as CodeLanguage)}
+                  className="bg-slate-800 border border-slate-700 text-white text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="python">Python 3 (3.10)</option>
+                  <option value="javascript">JavaScript (Node 18)</option>
+                  <option value="cpp">C++ (GCC 10.2)</option>
+                  <option value="c">C (GCC 10.2)</option>
+                  <option value="java">Java (OpenJDK 15)</option>
+                </select>
+              </div>
+
+              {/* Editor Controls & AI Help Fast Actions */}
+              <div className="flex items-center gap-1.5">
+                
+                {/* AI Debug */}
+                <button
+                  onClick={() => handleAiHelp('debug')}
+                  disabled={isAiLoading}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 border border-indigo-500/40 text-xs font-bold transition-all"
+                  title="Gemini AI Socratic Code Debugger"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                  <span className="hidden sm:inline">Debug Error</span>
+                </button>
+
+                {/* AI Complexity */}
+                <button
+                  onClick={() => handleAiHelp('complexity')}
+                  disabled={isAiLoading}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/30 hover:bg-blue-600/50 text-blue-300 border border-blue-500/40 text-xs font-bold transition-all"
+                  title="Analyze Big-O Time & Space Complexity"
+                >
+                  <Cpu className="w-3.5 h-3.5 text-blue-400" />
+                  <span className="hidden sm:inline">Big-O Audit</span>
+                </button>
+
+                {/* Theme Toggle */}
+                <button
+                  onClick={() => setTheme(theme === 'vs-dark' ? 'light' : 'vs-dark')}
+                  className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white border border-slate-700 transition-all"
+                  title="Toggle Monaco Theme"
+                >
+                  {theme === 'vs-dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                </button>
+
+                {/* Reset Code */}
+                <button
+                  onClick={handleResetCode}
+                  className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white border border-slate-700 transition-all"
+                  title="Reset to Starter Code"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Copy Code */}
+                <button
+                  onClick={handleCopyCode}
+                  className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white border border-slate-700 transition-all"
+                  title="Copy Code"
+                >
+                  {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+
+            </div>
+
+            {/* Monaco Code Editor */}
+            <div className="h-80 sm:h-96 w-full">
+              <Editor
+                height="100%"
+                language={language === 'c' || language === 'cpp' ? 'cpp' : language}
+                theme={theme}
+                value={code}
+                onChange={(val) => setCode(val || '')}
+                options={{
+                  fontSize,
+                  minimap: { enabled: false },
+                  scrollBeyondLastLine: false,
+                  automaticLayout: true,
+                  tabSize: 4,
+                  lineNumbers: 'on',
+                  wordWrap: 'on',
+                  padding: { top: 12, bottom: 12 },
+                  suggestOnTriggerCharacters: true
+                }}
+              />
+            </div>
+
+            {/* Bottom Action Strip: Run & Submit */}
+            <div className="bg-slate-950 px-4 py-2.5 border-t border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-slate-400 text-xs font-mono">
+                <span>Font:</span>
+                <button 
+                  onClick={() => setFontSize(Math.max(12, fontSize - 1))}
+                  className="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300 text-[10px]"
+                >
+                  A-
+                </button>
+                <span className="text-slate-200">{fontSize}px</span>
+                <button 
+                  onClick={() => setFontSize(Math.min(20, fontSize + 1))}
+                  className="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300 text-[10px]"
+                >
+                  A+
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {/* Run Code Button */}
+                <button
+                  onClick={handleRunCode}
+                  disabled={isRunning || isSubmitting}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-slate-700 transition-all shadow-xs active:scale-95 disabled:opacity-50"
+                >
+                  <Play className={`w-3.5 h-3.5 text-emerald-400 ${isRunning ? 'animate-spin' : ''}`} />
+                  <span>{isRunning ? 'Running...' : 'Run Code'}</span>
+                </button>
+
+                {/* Submit Solution Button */}
+                <button
+                  onClick={handleSubmitCode}
+                  disabled={isRunning || isSubmitting}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-md transition-all active:scale-95 disabled:opacity-50"
+                >
+                  <Send className={`w-3.5 h-3.5 ${isSubmitting ? 'animate-spin' : ''}`} />
+                  <span>{isSubmitting ? 'Evaluating...' : 'Submit Solution'}</span>
+                </button>
+              </div>
+            </div>
+
+          </div>
+
+          {/* Submission Celebration Banner */}
+          {submissionCelebration && (
+            <div className="bg-emerald-950/90 border-2 border-emerald-500 p-4 rounded-2xl text-white shadow-xl flex items-center justify-between gap-3 animate-bounce">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-emerald-500/20 border border-emerald-400 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-6 h-6 text-emerald-300" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-emerald-200">
+                    🎉 Accepted! All Test Cases Passed!
+                  </h3>
+                  <p className="text-xs text-emerald-100/80">
+                    Excellent work! Your code successfully satisfied all standard and hidden boundary cases.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => handleAiHelp('complexity')}
+                className="px-3 py-1.5 bg-white text-emerald-900 rounded-xl text-xs font-black hover:bg-emerald-50 shadow-md shrink-0"
+              >
+                Inspect Big-O
+              </button>
+            </div>
+          )}
+
+          {/* INTERACTIVE TERMINAL & OUTPUT PANEL */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+            
+            {/* Terminal Tab Bar */}
+            <div className="bg-slate-100/90 px-3 py-2 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                
+                <button
+                  onClick={() => setActiveTab('testcases')}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    activeTab === 'testcases'
+                      ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Test Cases</span>
+                  {executionResult?.testCaseResults && (
+                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                      executionResult.status === 'Accepted' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                    }`}>
+                      {executionResult.passedTestCases}/{executionResult.totalTestCases}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  onClick={() => setActiveTab('custom-stdin')}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    activeTab === 'custom-stdin'
+                      ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <TerminalIcon className="w-3.5 h-3.5" />
+                  <span>Custom Stdin</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveTab('terminal')}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    activeTab === 'terminal'
+                      ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  <span>Console Logs</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveTab('ai-mentor')}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                    activeTab === 'ai-mentor'
+                      ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-2xs'
+                      : 'text-indigo-600 hover:bg-indigo-50'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AI Mentor</span>
+                </button>
+
+              </div>
+
+              {/* Execution Metrics (Time & Memory) */}
+              {executionResult && (
+                <div className="hidden sm:flex items-center gap-3 text-[11px] font-mono text-slate-500">
+                  <span className="flex items-center gap-1">
+                    <Clock className="w-3 h-3 text-slate-400" />
+                    {executionResult.executionTimeMs} ms
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <HardDrive className="w-3 h-3 text-slate-400" />
+                    {executionResult.memoryKb} KB
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* TAB CONTENTS */}
+            <div className="p-4 min-h-[160px]">
+              
+              {/* TAB 1: Test Cases */}
+              {activeTab === 'testcases' && (
+                <div className="space-y-3">
+                  {executionResult ? (
+                    <div>
+                      {/* Overall Status Banner */}
+                      <div className={`p-3 rounded-xl border flex items-center justify-between mb-3 ${
+                        executionResult.status === 'Accepted' 
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-rose-50 border-rose-200 text-rose-900'
+                      }`}>
+                        <div className="flex items-center gap-2">
+                          {executionResult.status === 'Accepted' ? (
+                            <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                          ) : (
+                            <XCircle className="w-5 h-5 text-rose-600" />
+                          )}
+                          <span className="font-extrabold text-sm">{executionResult.status}</span>
+                          <span className="text-xs font-medium">
+                            ({executionResult.passedTestCases} of {executionResult.totalTestCases} test cases passed)
+                          </span>
+                        </div>
+
+                        {executionResult.status !== 'Accepted' && (
+                          <button
+                            onClick={() => handleAiHelp('debug')}
+                            className="px-2.5 py-1 bg-rose-600 text-white rounded-lg text-xs font-bold hover:bg-rose-700 shadow-2xs flex items-center gap-1"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            Debug with AI
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Test Case Selectors */}
+                      {executionResult.testCaseResults && executionResult.testCaseResults.length > 0 && (
+                        <div className="space-y-3">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {executionResult.testCaseResults.map((tc, idx) => (
+                              <button
+                                key={tc.testCaseId}
+                                onClick={() => setSelectedTestCaseIndex(idx)}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all ${
+                                  selectedTestCaseIndex === idx
+                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                    : tc.passed
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                    : 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
+                                }`}
+                              >
+                                {tc.passed ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                                <span>Case {idx + 1}</span>
+                              </button>
+                            ))}
+                          </div>
+
+                          {/* Selected Test Case Detail */}
+                          {executionResult.testCaseResults[selectedTestCaseIndex] && (
+                            <div className="bg-slate-900 text-slate-200 p-3.5 rounded-xl font-mono text-xs space-y-2">
+                              <div>
+                                <span className="text-slate-400 text-[10px] uppercase font-bold block">Input (stdin):</span>
+                                <pre className="text-indigo-300 whitespace-pre-wrap">{executionResult.testCaseResults[selectedTestCaseIndex].input}</pre>
+                              </div>
+                              <div className="border-t border-slate-800 pt-2">
+                                <span className="text-slate-400 text-[10px] uppercase font-bold block">Your Output (stdout):</span>
+                                <pre className={`${executionResult.testCaseResults[selectedTestCaseIndex].passed ? 'text-emerald-400' : 'text-rose-400'} whitespace-pre-wrap`}>
+                                  {executionResult.testCaseResults[selectedTestCaseIndex].actualOutput || '(No output produced)'}
+                                </pre>
+                              </div>
+                              <div className="border-t border-slate-800 pt-2">
+                                <span className="text-slate-400 text-[10px] uppercase font-bold block">Expected Output:</span>
+                                <pre className="text-amber-300 whitespace-pre-wrap">{executionResult.testCaseResults[selectedTestCaseIndex].expectedOutput}</pre>
+                              </div>
+                              {executionResult.testCaseResults[selectedTestCaseIndex].error && (
+                                <div className="border-t border-slate-800 pt-2 text-rose-300">
+                                  <span className="text-rose-400 text-[10px] uppercase font-bold block">Error details:</span>
+                                  <pre className="whitespace-pre-wrap">{executionResult.testCaseResults[selectedTestCaseIndex].error}</pre>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-center py-8 text-slate-500">
+                      <TerminalIcon className="w-8 h-8 mx-auto text-slate-400 mb-2 opacity-50" />
+                      <p className="text-xs font-semibold">Click "Run Code" or "Submit Solution" to test against preconfigured test cases.</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 2: Custom Stdin */}
+              {activeTab === 'custom-stdin' && (
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600 block">
+                    Custom Standard Input (stdin):
+                  </label>
+                  <textarea
+                    value={customStdin}
+                    onChange={(e) => setCustomStdin(e.target.value)}
+                    placeholder="Enter custom input data here (e.g. 4 \n 2 7 11 15 \n 9)..."
+                    rows={4}
+                    className="w-full p-3 font-mono text-xs bg-slate-900 text-emerald-400 rounded-xl border border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      onClick={handleRunCode}
+                      disabled={isRunning}
+                      className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition-all flex items-center gap-1.5"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>Execute with Custom Input</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: Console Logs */}
+              {activeTab === 'terminal' && (
+                <div className="space-y-2">
+                  <div className="bg-slate-950 text-slate-200 p-3.5 rounded-xl font-mono text-xs space-y-2 min-h-[140px] max-h-60 overflow-y-auto">
+                    {executionResult ? (
+                      <>
+                        {executionResult.stdout && (
+                          <div>
+                            <span className="text-slate-500 block text-[10px] uppercase font-bold">Standard Output (stdout):</span>
+                            <pre className="text-emerald-400 whitespace-pre-wrap">{executionResult.stdout}</pre>
+                          </div>
+                        )}
+                        {executionResult.stderr && (
+                          <div className="text-rose-400">
+                            <span className="text-rose-500 block text-[10px] uppercase font-bold">Standard Error (stderr):</span>
+                            <pre className="whitespace-pre-wrap">{executionResult.stderr}</pre>
+                          </div>
+                        )}
+                        {!executionResult.stdout && !executionResult.stderr && (
+                          <p className="text-slate-500">Program executed without producing terminal output.</p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-slate-500">No active execution logs. Run code to inspect stdout/stderr.</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: AI Code Mentor (Gemini 3.6 Flash) */}
+              {activeTab === 'ai-mentor' && (
+                <div className="space-y-3">
+                  {isAiLoading ? (
+                    <div className="py-8 text-center space-y-2">
+                      <Sparkles className="w-8 h-8 text-indigo-600 animate-spin mx-auto" />
+                      <p className="text-xs font-bold text-slate-700">Gemini AI Academic Mentor is analyzing your code...</p>
+                      <p className="text-[11px] text-slate-500">Examining syntax trees, Big-O bounds, and edge cases.</p>
+                    </div>
+                  ) : aiResponse ? (
+                    <div className="bg-gradient-to-br from-indigo-50/80 via-white to-blue-50/80 p-4 rounded-xl border border-indigo-200 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black text-indigo-950 flex items-center gap-1.5">
+                          <Sparkles className="w-4 h-4 text-indigo-600" />
+                          AI Feedback: {aiResponse.action.toUpperCase()}
+                        </span>
+                        {aiResponse.timeComplexity && (
+                          <span className="text-[11px] font-bold bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-md border border-indigo-300">
+                            Time: {aiResponse.timeComplexity} | Space: {aiResponse.spaceComplexity || 'O(1)'}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Main Explanation */}
+                      <div className="text-xs text-slate-700 leading-relaxed whitespace-pre-line bg-white p-3 rounded-lg border border-slate-200/80 shadow-2xs">
+                        {aiResponse.analysis}
+                      </div>
+
+                      {/* Socratic Hints List */}
+                      {aiResponse.hints && aiResponse.hints.length > 0 && (
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-bold uppercase text-slate-500">
+                            Socratic Action Pointers:
+                          </span>
+                          <ul className="list-disc list-inside text-xs text-slate-700 space-y-1">
+                            {aiResponse.hints.map((h, i) => (
+                              <li key={i}>{h}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {/* Suggested Fix Concept */}
+                      {aiResponse.suggestedFixConcept && (
+                        <div className="bg-amber-50 p-2.5 rounded-lg border border-amber-200 text-xs text-amber-900">
+                          <strong className="block font-bold">Optimization Direction:</strong>
+                          {aiResponse.suggestedFixConcept}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-center py-6 space-y-3">
+                      <Sparkles className="w-8 h-8 mx-auto text-indigo-500 opacity-60" />
+                      <p className="text-xs text-slate-600 font-medium max-w-sm mx-auto">
+                        Get intelligent Socratic debugging, time complexity breakdowns, and algorithmic nudges without spoiling answers.
+                      </p>
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          onClick={() => handleAiHelp('debug')}
+                          className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 shadow-2xs"
+                        >
+                          Debug Code
+                        </button>
+                        <button
+                          onClick={() => handleAiHelp('complexity')}
+                          className="px-3 py-1.5 bg-slate-800 text-white rounded-xl text-xs font-bold hover:bg-slate-700 shadow-2xs"
+                        >
+                          Analyze Big-O
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            </div>
+
+          </div>
+
+        </div>
+
+      </div>
+    </div>
+  );
+};

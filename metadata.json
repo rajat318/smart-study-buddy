@@ -1,0 +1,6 @@
+{
+  "name": "Smart Study Buddy",
+  "description": "Multi-degree AI academic platform with In-Browser Coding Arena (Monaco Editor & Piston sandbox), Universal Internship Hub with Kanban tracker, AI Cold-Email & Cover Letter Generator, and verified B.Tech, BCA, Law, and Multimedia curriculums.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

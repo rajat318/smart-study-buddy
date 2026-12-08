@@ -1,0 +1,450 @@
+export type UserRole = 'student' | 'admin';
+export type DegreeId = 'btech' | 'bca' | 'law' | 'multimedia';
+
+export interface Specialization {
+  id: string; // e.g. 'aiml', 'core-cse', 'ai-robotics', 'mech-core', 'bca-honours', 'ba-llb', 'bba-llb', 'llb-core', 'anim-vfx', 'game-design', 'ui-ux'
+  name: string;
+  shortName: string;
+  description: string;
+  badge?: string;
+}
+
+export interface Degree {
+  id: DegreeId;
+  name: string;
+  shortName: string;
+  category: string;
+  description: string;
+  totalSemesters: number;
+  iconName: string;
+  specializations: Specialization[];
+}
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  degreeId: DegreeId;
+  specializationId?: string;
+  semester: number; // 1 - 8 (or 10)
+  bcaSemester?: number; // legacy compatibility
+  degreeTrack?: string;
+  college?: string;
+  targetCareer?: string;
+  streakDays?: number;
+  token?: string;
+  createdAt: string;
+}
+
+export interface Semester {
+  number: number; // 1 - 8
+  title: string;
+  description: string;
+  subjectCount: number;
+  badge: string;
+  degreeId?: DegreeId;
+  specializationId?: string;
+  track?: 'common' | '3-year' | '4-year-honours';
+}
+
+export interface Subject {
+  id: string;
+  code: string; // e.g. CS301, BCA701, LAW201, MM401
+  name: string;
+  degreeId: DegreeId;
+  specializationId?: string; // 'all' or specific specialization id
+  semester: number; // 1 - 8
+  track?: 'common' | '3-year' | '4-year-honours';
+  description: string;
+  credits: number;
+  topics: string[];
+  notesCount: number;
+  pyqCount: number;
+  iconName?: string;
+}
+
+export interface Flashcard {
+  id: string;
+  front: string;
+  back: string;
+  mastered?: boolean;
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  subjectId: string;
+  subjectName: string;
+  degreeId?: DegreeId;
+  specializationId?: string;
+  semester: number;
+  topic: string;
+  content: string;
+  fileType: 'pdf' | 'text' | 'markdown';
+  summary?: string;
+  flashcards?: Flashcard[];
+  likes: number;
+  downloadUrl?: string;
+  authorName: string;
+  isVerified?: boolean;
+  createdAt: string;
+}
+
+export interface QuizQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  correctAnswerIndex: number;
+  explanation: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+}
+
+export interface Quiz {
+  id: string;
+  title: string;
+  subjectId: string;
+  subjectName: string;
+  degreeId?: DegreeId;
+  specializationId?: string;
+  semester: number;
+  topic: string;
+  questions: QuizQuestion[];
+  timeLimitMinutes: number;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface QuizResult {
+  id: string;
+  quizId: string;
+  quizTitle: string;
+  userId: string;
+  score: number;
+  totalQuestions: number;
+  percentage: number;
+  timeTakenSeconds: number;
+  answers: { questionId: string; selectedOption: number; isCorrect: boolean }[];
+  completedAt: string;
+}
+
+export interface TodoItem {
+  id: string;
+  userId: string;
+  title: string;
+  subject?: string;
+  dueDate: string;
+  priority: 'low' | 'medium' | 'high';
+  completed: boolean;
+}
+
+export interface CareerRoadmap {
+  id: string;
+  title: string;
+  role: string;
+  icon: string;
+  summary: string;
+  degreeId?: DegreeId;
+  estimatedMonths: number;
+  salaryRange: string;
+  demandLevel: 'High' | 'Very High' | 'Explosive';
+  keySkills: string[];
+  milestones: {
+    id: string;
+    title: string;
+    description: string;
+    resources: string[];
+    completed?: boolean;
+  }[];
+}
+
+export interface StudyPlanWeek {
+  weekNumber: number;
+  focusArea: string;
+  dailyGoal: string;
+  topicsToCover: string[];
+  completed?: boolean;
+}
+
+export interface StudyPlan {
+  id: string;
+  userId: string;
+  degreeId?: DegreeId;
+  specializationId?: string;
+  goal: string;
+  semester: number;
+  dailyHours: number;
+  weeks: StudyPlanWeek[];
+  createdAt: string;
+}
+
+export interface Resource {
+  id: string;
+  title: string;
+  category: 'PDF Note' | 'Book' | 'Lab Manual' | 'PYQ' | 'Video Tutorial' | 'Project Code';
+  subjectId: string;
+  subjectName: string;
+  degreeId?: DegreeId;
+  specializationId?: string;
+  semester: number; // 1 to 8
+  link: string;
+  description: string;
+  fileSize?: string;
+  uploadedBy?: string;
+  channelName?: string;
+  type?: 'youtube_playlist' | 'youtube_video' | 'reference_book' | 'documentation';
+  language?: string;
+  playlistUrl?: string;
+  embedUrl?: string;
+  tags?: string[];
+}
+
+export interface ChatMessage {
+  id: string;
+  sender: 'user' | 'ai';
+  text: string;
+  timestamp: string;
+  codeSnippet?: {
+    language: string;
+    code: string;
+  };
+}
+
+// ==========================================
+// CODING ARENA TYPES
+// ==========================================
+export type CodeLanguage = 'c' | 'cpp' | 'java' | 'python' | 'javascript';
+
+export interface TestCase {
+  id: string;
+  input: string;
+  expectedOutput: string;
+  isHidden?: boolean;
+  explanation?: string;
+}
+
+export type StarterCodeMap = Record<CodeLanguage, string>;
+
+export interface Problem {
+  id: string;
+  title: string;
+  slug: string;
+  difficulty: 'Easy' | 'Medium' | 'Hard';
+  category: string;
+  degreeTrack: 'all' | 'btech' | 'bca';
+  description: string;
+  sampleInput: string;
+  sampleOutput: string;
+  constraints: string[];
+  hints: string[];
+  starterCode: StarterCodeMap;
+  testCases: TestCase[];
+  acceptanceRate?: string;
+  tags?: string[];
+}
+
+export interface TestCaseRunResult {
+  testCaseId: string;
+  input: string;
+  expectedOutput: string;
+  actualOutput?: string;
+  passed: boolean;
+  executionTimeMs?: number;
+  error?: string;
+  isHidden?: boolean;
+}
+
+export interface ExecutionResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  executionTimeMs: number;
+  memoryKb: number;
+  status: 'Accepted' | 'Wrong Answer' | 'Time Limit Exceeded' | 'Runtime Error' | 'Compilation Error' | 'Internal Error';
+  totalTestCases?: number;
+  passedTestCases?: number;
+  testCaseResults?: TestCaseRunResult[];
+}
+
+export type AiCodeHelpAction = 'debug' | 'complexity' | 'hint' | 'optimize';
+
+export interface AiCodeHelpResponse {
+  action: AiCodeHelpAction;
+  analysis: string;
+  timeComplexity?: string;
+  spaceComplexity?: string;
+  hints?: string[];
+  suggestedFixConcept?: string;
+}
+
+// ==========================================
+// UNIVERSAL INTERNSHIP & CAREER HUB TYPES
+// ==========================================
+export type InternshipCategory = 'btech' | 'bca' | 'law' | 'multimedia' | 'all';
+export type InternshipSourcePlatform = 'AICTE' | 'Internshala' | 'LinkedIn' | 'Lawctopus' | 'AngelList' | 'Direct Portal';
+
+export interface InternshipOpportunity {
+  id: string;
+  title: string;
+  company: string;
+  companyLogo?: string;
+  degreeCategory: InternshipCategory;
+  location: string;
+  type: string;
+  stipend: string;
+  duration: string;
+  deadline: string;
+  applyUrl: string;
+  sourcePlatform: InternshipSourcePlatform;
+  tags: string[];
+  description: string;
+  requirements: string[];
+  perks: string[];
+  isFeatured?: boolean;
+}
+
+export type ApplicationStatus = 'Applied' | 'Interviewing' | 'Accepted' | 'Rejected';
+
+export interface ApplicationRound {
+  name: string;
+  date?: string;
+  completed: boolean;
+  feedback?: string;
+}
+
+export interface UserApplication {
+  id: string;
+  userId: string;
+  internshipId?: string;
+  jobTitle: string;
+  company: string;
+  degreeCategory: InternshipCategory;
+  appliedDate: string;
+  status: ApplicationStatus;
+  stipend?: string;
+  location?: string;
+  notes?: string;
+  rounds?: ApplicationRound[];
+  interviewDate?: string;
+  resumeLink?: string;
+  coverLetterSnippet?: string;
+}
+
+export interface CoverLetterRequest {
+  degreeName: string;
+  specialization?: string;
+  targetCompany: string;
+  targetRole: string;
+  studentSkills: string[];
+  experienceOrProjects: string;
+  tone: 'confident' | 'enthusiastic' | 'formal-legal' | 'creative';
+}
+
+export interface CoverLetterResponse {
+  coldEmailSubject: string;
+  coldEmailBody: string;
+  coverLetter: string;
+  keyHighlights: string[];
+}
+
+// ==========================================
+// AI-POWERED INTERNSHIP GUIDANCE & ROADMAP TYPES
+// ==========================================
+
+export interface CareerGuidanceRequest {
+  degreeId: string;
+  degreeName: string;
+  specialization?: string;
+  semester: number;
+  currentSkills: string[];
+  targetRole: string;
+}
+
+export interface SkillGapItem {
+  skill: string;
+  whyImportant: string;
+  learningPriority: 'Critical' | 'High' | 'Medium';
+  estimatedTimeToAcquire: string;
+}
+
+export interface OutreachBlueprintItem {
+  channel: string;
+  headline: string;
+  steps: string[];
+  proTip: string;
+}
+
+export interface ProjectBlueprintItem {
+  title: string;
+  overview: string;
+  techStackOrTools: string[];
+  problemStatement: string;
+  keyFeatures: string[];
+  resumeBulletTemplate: string;
+}
+
+export interface CareerGuidanceReport {
+  id?: string;
+  targetRole: string;
+  degreeName: string;
+  semester: number;
+  specialization?: string;
+  generatedAt?: string;
+  careerValueProposition: {
+    summary: string;
+    stageAdvantage: string;
+    placementImpact: string;
+    portfolioMultiplier: string;
+  };
+  skillGapBreakdown: {
+    verifiedStudentSkills: string[];
+    industryExpectationsForSemester: string[];
+    criticalMissingSkills: SkillGapItem[];
+    niceToHaveSkills: string[];
+  };
+  actionableApplicationStrategy: {
+    profileOptimization: string[];
+    outreachBlueprint: OutreachBlueprintItem[];
+    weeklyActionPlan: {
+      phase: string;
+      timeline: string;
+      actions: string[];
+    }[];
+  };
+  highImpactProjectIdeas: ProjectBlueprintItem[];
+}
+
+export interface SubjectCompetencyMapping {
+  subjectCode: string;
+  subjectName: string;
+  academicConcept: string;
+  industryCompetency: string;
+  practicalApplication: string;
+  interviewRelevance: string;
+  portfolioAssetSuggestion: string;
+}
+
+export interface SemesterRoadmapMilestone {
+  stage: number;
+  title: string;
+  duration: string;
+  summary: string;
+  deliverables: string[];
+  recommendedTools: string[];
+  checklist: {
+    id: string;
+    task: string;
+  }[];
+}
+
+export interface AcademicInternshipRoadmap {
+  degreeId: string;
+  degreeName: string;
+  specialization: string;
+  semester: number;
+  semesterFocus: string;
+  subjectMappings: SubjectCompetencyMapping[];
+  milestones: SemesterRoadmapMilestone[];
+  readinessChecklist: string[];
+}
+

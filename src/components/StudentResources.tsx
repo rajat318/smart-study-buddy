@@ -1,0 +1,23 @@
+import React, { useEffect, useState } from 'react';
+import { ExternalLink, Play, X } from 'lucide-react';
+import { Resource } from '../types';
+
+export const StudentResources: React.FC = () => {
+  const [resources, setResources] = useState<Resource[]>([]);
+  const [filter, setFilter] = useState<'all' | 'hindi' | 'pdf' | 'books'>('all');
+  const [playing, setPlaying] = useState<Resource | null>(null);
+
+  useEffect(() => {
+    fetch('/api/resources').then((response) => response.json()).then((data) => setResources(data.resources || [])).catch(() => setResources([]));
+  }, []);
+
+  const visible = resources.filter((resource) => {
+    if (filter === 'hindi') return resource.language === 'Hindi' && resource.type === 'youtube_playlist';
+    if (filter === 'pdf') return resource.category === 'PDF Note' || resource.type === 'documentation';
+    if (filter === 'books') return resource.category === 'Book' || resource.type === 'reference_book';
+    return true;
+  });
+  const youtubeResources = visible.filter((resource) => resource.type === 'youtube_playlist' || resource.type === 'youtube_video');
+
+  return <div className="space-y-6"><div><p className="text-xs font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">Subject resource library</p><h1 className="text-2xl font-black text-slate-900 dark:text-white sm:text-3xl">Top Hindi Playlists</h1><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Curated video learning mapped to your subjects.</p></div><div className="flex flex-wrap gap-2">{[['all', 'All Resources'], ['hindi', 'Hindi Video Playlists'], ['pdf', 'PDF Notes'], ['books', 'Reference Books']].map(([id, label]) => <button key={id} type="button" onClick={() => setFilter(id as typeof filter)} className={`rounded-xl border px-3 py-2 text-xs font-bold transition ${filter === id ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'}`}>{label}</button>)}</div>{youtubeResources.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">No resources found for this filter.</div> : <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">{youtubeResources.map((resource) => <article key={resource.id} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"><button type="button" onClick={() => setPlaying(resource)} className="group relative block aspect-video w-full overflow-hidden bg-slate-900"><img src={`https://i.ytimg.com/vi/${resource.embedUrl?.split('/').pop() || 'dQw4w9WgXcQ'}/hqdefault.jpg`} alt="" className="h-full w-full object-cover opacity-80 transition group-hover:scale-105" /><span className="absolute inset-0 flex items-center justify-center"><span className="rounded-full bg-white/95 p-3 text-indigo-600 shadow-lg"><Play className="h-5 w-5 fill-current" /></span></span></button><div className="p-4"><div className="mb-2 flex flex-wrap gap-1.5"><span className="rounded-md bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700">{resource.channelName || 'YouTube'}</span><span className="rounded-md bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-700">{resource.language || 'Hindi'}</span></div><h2 className="line-clamp-2 text-sm font-black text-slate-900 dark:text-white">{resource.title}</h2><p className="mt-1 text-xs text-slate-500">{resource.subjectName} · Semester {resource.semester}</p><div className="mt-4 flex items-center justify-between gap-2">{resource.tags && <span className="truncate text-[10px] font-semibold text-slate-400">{resource.tags.join(' · ')}</span>}<a href={resource.playlistUrl || resource.link} target="_blank" rel="noreferrer" className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-2 text-[10px] font-bold text-white hover:bg-indigo-700">Watch on YouTube <ExternalLink className="h-3 w-3" /></a></div></div></article>)}</div>}{playing && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"><div className="w-full max-w-3xl overflow-hidden rounded-2xl bg-slate-900 shadow-2xl"><div className="flex items-center justify-between p-3 text-white"><strong className="truncate text-sm">{playing.title}</strong><button type="button" onClick={() => setPlaying(null)} aria-label="Close player"><X className="h-5 w-5" /></button></div><div className="aspect-video bg-black"><iframe title={playing.title} src={playing.embedUrl || playing.playlistUrl} className="h-full w-full" allowFullScreen /></div></div></div>}</div>;
+};
