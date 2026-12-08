@@ -156,9 +156,13 @@ export interface TodoItem {
   userId: string;
   title: string;
   subject?: string;
+  category?: 'Assignment' | 'Revision' | 'Lab' | 'Exam' | 'Study Plan' | 'General';
   dueDate: string;
   priority: 'low' | 'medium' | 'high';
   completed: boolean;
+  completedAt?: string;
+  sourcePlanId?: string;
+  sourcePlanTaskKey?: string;
 }
 
 export interface CareerRoadmap {
@@ -198,6 +202,7 @@ export interface StudyPlan {
   semester: number;
   dailyHours: number;
   weeks: StudyPlanWeek[];
+  completedTaskKeys?: string[];
   createdAt: string;
 }
 
@@ -568,5 +573,80 @@ export interface AiUsageSummary {
     errorCode?: string;
     createdAt: string;
   }[];
+}
+
+export interface FocusSessionRecord {
+  id: string;
+  userId: string;
+  sessionKey: string;
+  mode: 'focus' | 'shortBreak' | 'longBreak';
+  durationMinutes: number;
+  subject?: string;
+  completedAt: string;
+}
+
+export interface PomodoroStatsResponse {
+  todayFocusMinutes: number;
+  weeklyFocusMinutes: number;
+  totalFocusMinutes: number;
+  todaySessions: number;
+  weeklySessions: number;
+  totalSessions: number;
+  recentSessions: FocusSessionRecord[];
+}
+
+export interface DailyActivityPoint {
+  date: string;
+  label: string;
+  focusMinutes: number;
+  focusSessions: number;
+  tasksCompleted: number;
+  quizzesCompleted: number;
+  codingSubmissions: number;
+  totalActions: number;
+}
+
+export interface StudentProgressOverview {
+  todos: {
+    total: number;
+    completed: number;
+    pending: number;
+    overdue: number;
+  };
+  focus: {
+    todayMinutes: number;
+    weeklyMinutes: number;
+    totalMinutes: number;
+    completedSessions: number;
+  };
+  quizzes: {
+    attempts: number;
+    avgPercentage: number;
+    bestPercentage: number;
+  };
+  coding: {
+    solved: number;
+    totalProblems: number;
+    totalSubmissions: number;
+    acceptedSubmissions: number;
+  };
+  roadmaps: {
+    trackedCount: number;
+    completedMilestones: number;
+  };
+  studyPlans: {
+    totalPlans: number;
+    completedTasks: number;
+    totalTasks: number;
+    completionPercent: number;
+  };
+  streak: {
+    currentStreak: number;
+    longestStreak: number;
+    activeToday: boolean;
+    totalActiveDays: number;
+    lastActiveDate: string | null;
+  };
+  weeklyActivity: DailyActivityPoint[];
 }
 

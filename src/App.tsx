@@ -40,6 +40,8 @@ import { AdminPanel } from './components/AdminPanel';
 import { StudentResources } from './components/StudentResources';
 import { NotesHub } from './components/NotesHub';
 import { PyqHub } from './components/PyqHub';
+import { StudyPlannerPanel } from './components/StudyPlannerPanel';
+import { StudentProgressDashboard } from './components/StudentProgressDashboard';
 
 import { 
   Sparkles, 
@@ -95,6 +97,7 @@ export default function App({ adminOnly = false }: AppProps) {
   const [isDegreeSelectorOpen, setIsDegreeSelectorOpen] = useState<boolean>(false);
 
   const [initialCodingProblemId, setInitialCodingProblemId] = useState<string | null>(null);
+  const [studyPlanRefreshKey, setStudyPlanRefreshKey] = useState<number>(0);
 
   const [activeTab, setActiveTab] = useState<string>(adminOnly ? 'admin' : 'curriculum');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -320,7 +323,13 @@ export default function App({ adminOnly = false }: AppProps) {
   };
 
   // Handlers for Todos (Authenticated MongoDB Persistence)
-  const handleAddTodo = async (title: string, subject: string, priority: 'low' | 'medium' | 'high', dueDate: string) => {
+  const handleAddTodo = async (
+    title: string,
+    subject: string,
+    priority: 'low' | 'medium' | 'high',
+    dueDate: string,
+    category: TodoItem['category'] = 'General'
+  ) => {
     if (!user?.token) return;
     try {
       const res = await fetch('/api/todos', {
@@ -332,6 +341,7 @@ export default function App({ adminOnly = false }: AppProps) {
         body: JSON.stringify({
           title,
           subject,
+          category,
           dueDate,
           priority
         })
@@ -343,6 +353,36 @@ export default function App({ adminOnly = false }: AppProps) {
       }
     } catch {
       // Do not silently fabricate persistent records
+    }
+  };
+
+  const handleEditTodo = async (
+    id: string,
+    updates: {
+      title: string;
+      subject: string;
+      priority: 'low' | 'medium' | 'high';
+      dueDate: string;
+      category: NonNullable<TodoItem['category']>;
+    }
+  ) => {
+    if (!user?.token) return;
+    try {
+      const res = await fetch(`/api/todos/${id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.token}`
+        },
+        body: JSON.stringify(updates)
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.todo) {
+        setTodos((prev) => prev.map((t) => (t.id === id ? data.todo : t)));
+      }
+    } catch {
+      // keep existing server state
     }
   };
 
@@ -678,9 +718,15 @@ export default function App({ adminOnly = false }: AppProps) {
             <TodoTracker
               todos={todos}
               onAddTodo={handleAddTodo}
+              onEditTodo={handleEditTodo}
               onToggleTodo={handleToggleTodo}
               onDeleteTodo={handleDeleteTodo}
             />
+          )}
+
+          {/* TAB 6B: Consolidated Progress & Genuine Streak Dashboard */}
+          {activeTab === 'progress' && (
+            <StudentProgressDashboard onNavigateTab={(tab) => setActiveTab(tab)} />
           )}
 
           {/* TAB 7: Career Roadmaps */}
@@ -696,30 +742,18 @@ export default function App({ adminOnly = false }: AppProps) {
             />
           )}
 
-          {/* TAB 8: AI Study Schedule */}
+          {/* TAB 8: AI Study Schedule & Saved Plans */}
           {activeTab === 'study-plan' && (
-            <div className="space-y-6">
-              <div className="p-8 rounded-3xl bg-slate-900 border border-slate-800 text-center space-y-4 shadow-md text-white relative overflow-hidden">
-                <div className="absolute top-0 right-1/2 translate-x-1/2 w-64 h-64 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
-                <div className="w-16 h-16 rounded-3xl bg-slate-800/80 text-indigo-300 border border-slate-700 flex items-center justify-center mx-auto relative z-10">
-                  <Calendar className="w-8 h-8 text-indigo-300" />
-                </div>
-                <h2 className="text-2xl font-black text-white relative z-10">
-                  Personalized AI Exam Study Planner
-                </h2>
-                <p className="text-xs text-slate-300 max-w-lg mx-auto leading-relaxed relative z-10">
-                  Generate a structured 4-week timetable based on {selectedDegree.shortName} Semester {activeSemester}, your target exam date, and focus subjects.
-                </p>
-
-                <button
-                  onClick={() => setIsAiPlannerOpen(true)}
-                  className="px-8 py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-xs inline-flex items-center gap-2 transition-all active:scale-95 relative z-10"
-                >
-                  <Sparkles className="w-4 h-4 text-amber-300" />
-                  <span>Generate AI Timetable</span>
-                </button>
-              </div>
-            </div>
+            <StudyPlannerPanel
+              key={studyPlanRefreshKey}
+              selectedDegree={selectedDegree}
+              activeSemester={activeSemester}
+              todos={todos}
+              onTodoSynced={(newTodo) => {
+                setTodos((prev) => (prev.some((t) => t.id === newTodo.id) ? prev : [newTodo, ...prev]));
+              }}
+              onOpenAiPlannerModal={() => setIsAiPlannerOpen(true)}
+            />
           )}
 
           {/* TAB 9: Admin Faculty Desk */}
@@ -837,7 +871,10 @@ export default function App({ adminOnly = false }: AppProps) {
           selectedDegree={selectedDegree}
           selectedSpecialization={selectedSpecialization}
           allSubjects={currentDegreeSubjects}
-          onClose={() => setIsAiPlannerOpen(false)}
+          onClose={() => {
+            setIsAiPlannerOpen(false);
+            setStudyPlanRefreshKey((k) => k + 1);
+          }}
         />
       )}
 

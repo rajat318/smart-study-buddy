@@ -271,11 +271,23 @@ export const TodoSchema = new Schema<ITodoDocument>(
     userId: { type: String, required: true, index: true },
     title: { type: String, required: true, trim: true },
     subject: { type: String, default: 'General Study' },
+    category: {
+      type: String,
+      enum: ['Assignment', 'Revision', 'Lab', 'Exam', 'Study Plan', 'General'],
+      default: 'General'
+    },
     dueDate: { type: String, required: true },
     priority: { type: String, enum: ['low', 'medium', 'high'], default: 'medium' },
-    completed: { type: Boolean, default: false }
+    completed: { type: Boolean, default: false },
+    completedAt: { type: String },
+    sourcePlanId: { type: String },
+    sourcePlanTaskKey: { type: String }
   },
   { collection: 'todos', timestamps: true, toJSON: normalizeJson }
+);
+TodoSchema.index(
+  { userId: 1, sourcePlanTaskKey: 1 },
+  { unique: true, partialFilterExpression: { sourcePlanTaskKey: { $type: 'string' } } }
 );
 
 export interface IQuizDocument extends Omit<QuizType, 'id'>, Document {
@@ -357,10 +369,35 @@ export const StudyPlanSchema = new Schema<IStudyPlanDocument>(
         completed: { type: Boolean, default: false }
       }
     ],
+    completedTaskKeys: [{ type: String }],
     createdAt: { type: String, required: true }
   },
   { collection: 'studyplans', timestamps: true, toJSON: normalizeJson }
 );
+
+export interface IFocusSessionDocument extends Document {
+  id: string;
+  userId: string;
+  sessionKey: string;
+  mode: 'focus' | 'shortBreak' | 'longBreak';
+  durationMinutes: number;
+  subject?: string;
+  completedAt: string;
+}
+
+export const FocusSessionSchema = new Schema<IFocusSessionDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    userId: { type: String, required: true, index: true },
+    sessionKey: { type: String, required: true },
+    mode: { type: String, enum: ['focus', 'shortBreak', 'longBreak'], default: 'focus', index: true },
+    durationMinutes: { type: Number, required: true, min: 1, max: 180 },
+    subject: { type: String, default: 'Deep Focus' },
+    completedAt: { type: String, required: true, index: true }
+  },
+  { collection: 'focussessions', timestamps: true, toJSON: normalizeJson }
+);
+FocusSessionSchema.index({ userId: 1, sessionKey: 1 }, { unique: true });
 
 export interface IRoadmapProgressDocument extends Document {
   userId: string;
@@ -730,3 +767,7 @@ export const AiUsageLogModel: Model<IAiUsageLogDocument> =
 export const InternshipBookmarkModel: Model<IInternshipBookmarkDocument> =
   mongoose.models.InternshipBookmark ||
   mongoose.model<IInternshipBookmarkDocument>('InternshipBookmark', InternshipBookmarkSchema);
+
+export const FocusSessionModel: Model<IFocusSessionDocument> =
+  mongoose.models.FocusSession ||
+  mongoose.model<IFocusSessionDocument>('FocusSession', FocusSessionSchema);

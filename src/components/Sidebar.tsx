@@ -20,7 +20,8 @@ import {
   Terminal,
   ChevronRight,
   Youtube,
-  FileArchive
+  FileArchive,
+  TrendingUp
 } from 'lucide-react';
 import { Degree, Specialization } from '../types';
 
@@ -66,6 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const navItems = [
     { id: 'curriculum', label: `${selectedDegree.shortName} Curriculum`, icon: BookOpen, badge: `Sem 1-${selectedDegree.totalSemesters}` },
+    { id: 'progress', label: 'Progress & Streak', icon: TrendingUp, badge: 'Stats' },
     { id: 'coding-arena', label: 'Coding & Practice Arena', icon: Terminal, badge: 'Sandbox' },
     { id: 'internship-hub', label: 'Internships & Career Hub', icon: Briefcase, badge: 'Verified' },
     { id: 'ai-quiz', label: 'Adaptive AI Quiz Engine', icon: Sparkles, badge: 'MCQs' },

@@ -60,6 +60,7 @@ import {
   CareerRoadmapModel,
   CodeSubmissionModel,
   DegreeModel,
+  FocusSessionModel,
   InternshipBookmarkModel,
   InternshipOpportunityModel,
   NoteModel,
@@ -2559,9 +2560,76 @@ app.post('/api/quizzes/submit', authenticateToken, async (req, res) => {
   }
 });
 
+// Helper: Consistent local calendar date calculations (prevents timezone & duplicate day bugs)
+const clampTzOffsetMinutes = (raw: unknown): number => {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-840, Math.min(840, Math.trunc(n)));
+};
+
+const toLocalDateKey = (value: Date | string | number, tzOffsetMinutes = 0): string | null => {
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return null;
+  const shifted = new Date(dt.getTime() - tzOffsetMinutes * 60_000);
+  return shifted.toISOString().slice(0, 10);
+};
+
+const shiftDateKey = (dateKey: string, deltaDays: number): string => {
+  const dt = new Date(`${dateKey}T00:00:00.000Z`);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+};
+
+const calculateStudyStreak = (dateKeys: Set<string>, todayKey: string) => {
+  if (dateKeys.size === 0) {
+    return {
+      currentStreak: 0,
+      longestStreak: 0,
+      activeToday: false,
+      totalActiveDays: 0,
+      lastActiveDate: null as string | null
+    };
+  }
+  const sorted = Array.from(dateKeys).sort();
+  const lastActiveDate = sorted[sorted.length - 1];
+  const activeToday = dateKeys.has(todayKey);
+
+  // Longest consecutive streak across all recorded activity dates
+  let longestStreak = 1;
+  let running = 1;
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === shiftDateKey(sorted[i - 1], 1)) {
+      running += 1;
+      if (running > longestStreak) longestStreak = running;
+    } else {
+      running = 1;
+    }
+  }
+
+  // Current active streak (checks today; if no activity yet today, checks starting yesterday)
+  let currentStreak = 0;
+  let cursor = activeToday ? todayKey : shiftDateKey(todayKey, -1);
+  if (dateKeys.has(cursor)) {
+    while (dateKeys.has(cursor)) {
+      currentStreak += 1;
+      cursor = shiftDateKey(cursor, -1);
+    }
+  }
+
+  return {
+    currentStreak,
+    longestStreak,
+    activeToday,
+    totalActiveDays: dateKeys.size,
+    lastActiveDate
+  };
+};
+
 // ==========================================
 // 5. TODOS REST ROUTES (MongoDB Persisted + User Isolated)
 // ==========================================
+const ALLOWED_TODO_CATEGORIES = ['Assignment', 'Revision', 'Lab', 'Exam', 'Study Plan', 'General'] as const;
+
 app.get('/api/todos', authenticateToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   const userId = (req as any).user.id;
@@ -2573,26 +2641,95 @@ app.post('/api/todos', authenticateToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
     const userId = (req as any).user.id;
-    const { title, subject, dueDate, priority } = req.body;
+    const { title, subject, category, dueDate, priority, sourcePlanId, sourcePlanTaskKey } = req.body;
     if (!title || !String(title).trim()) {
       return res.status(400).json({ error: 'Task title is required.' });
     }
 
     const validPriority = priority === 'low' || priority === 'high' ? priority : 'medium';
+    const cleanCategory = ALLOWED_TODO_CATEGORIES.includes(category) ? category : 'General';
+    const cleanDue = dueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(dueDate))
+      ? String(dueDate)
+      : new Date(Date.now() + 86400000 * 3).toISOString().split('T')[0];
+
+    if (sourcePlanTaskKey) {
+      const existing = await TodoModel.findOne({ userId, sourcePlanTaskKey: String(sourcePlanTaskKey) }).lean();
+      if (existing) {
+        return res.status(409).json({
+          error: 'This study plan task is already synced to your To-Do list.',
+          todo: { ...existing, id: (existing as any).id || (existing as any)._id.toString() }
+        });
+      }
+    }
+
     const created = await TodoModel.create({
       id: `td-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       userId,
-      title: String(title).trim(),
-      subject: subject ? String(subject).trim() : 'General Study',
-      dueDate: dueDate || new Date(Date.now() + 86400000 * 3).toISOString().split('T')[0],
+      title: String(title).trim().slice(0, 200),
+      subject: subject ? String(subject).trim().slice(0, 100) : 'General Study',
+      category: cleanCategory,
+      dueDate: cleanDue,
       priority: validPriority,
-      completed: false
+      completed: false,
+      ...(sourcePlanId ? { sourcePlanId: String(sourcePlanId) } : {}),
+      ...(sourcePlanTaskKey ? { sourcePlanTaskKey: String(sourcePlanTaskKey) } : {})
     });
 
     return res.status(201).json({ todo: created.toJSON() });
   } catch (err: any) {
+    if (err?.code === 11000) {
+      return res.status(409).json({ error: 'Duplicate study plan task already exists in To-Do list.' });
+    }
     const status = err?.name === 'ValidationError' ? 400 : 500;
     return res.status(status).json({ error: err.message || 'Failed to create todo.' });
+  }
+});
+
+app.put('/api/todos/:id', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const userId = (req as any).user.id;
+    const { title, subject, category, dueDate, priority, completed } = req.body;
+    const updates: Record<string, any> = {};
+
+    if (title !== undefined) {
+      const cleanTitle = String(title).trim();
+      if (!cleanTitle) return res.status(400).json({ error: 'Task title cannot be empty.' });
+      updates.title = cleanTitle.slice(0, 200);
+    }
+    if (subject !== undefined) updates.subject = String(subject).trim().slice(0, 100) || 'General Study';
+    if (category !== undefined) {
+      if (!ALLOWED_TODO_CATEGORIES.includes(category)) {
+        return res.status(400).json({ error: `Invalid category "${category}".` });
+      }
+      updates.category = category;
+    }
+    if (dueDate !== undefined) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dueDate))) {
+        return res.status(400).json({ error: 'Due date must use YYYY-MM-DD format.' });
+      }
+      updates.dueDate = String(dueDate);
+    }
+    if (priority !== undefined) {
+      if (priority !== 'low' && priority !== 'medium' && priority !== 'high') {
+        return res.status(400).json({ error: 'Priority must be low, medium, or high.' });
+      }
+      updates.priority = priority;
+    }
+    if (typeof completed === 'boolean') {
+      updates.completed = completed;
+      updates.completedAt = completed ? new Date().toISOString() : undefined;
+    }
+
+    const updated = await TodoModel.findOneAndUpdate(
+      { id: req.params.id, userId },
+      { $set: updates },
+      { new: true }
+    );
+    if (!updated) return res.status(404).json({ error: 'Todo not found.' });
+    return res.json({ todo: updated.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to update todo.' });
   }
 });
 
@@ -2602,6 +2739,7 @@ app.patch('/api/todos/:id/toggle', authenticateToken, async (req, res) => {
   const todo = await TodoModel.findOne({ id: req.params.id, userId });
   if (!todo) return res.status(404).json({ error: 'Todo not found.' });
   todo.completed = !todo.completed;
+  (todo as any).completedAt = todo.completed ? new Date().toISOString() : undefined;
   await todo.save();
   return res.json({ todo: todo.toJSON() });
 });
@@ -2612,6 +2750,105 @@ app.delete('/api/todos/:id', authenticateToken, async (req, res) => {
   const deleted = await TodoModel.findOneAndDelete({ id: req.params.id, userId });
   if (!deleted) return res.status(404).json({ error: 'Todo not found.' });
   return res.json({ success: true });
+});
+
+// ==========================================
+// 5B. POMODORO FOCUS SESSIONS (MongoDB Persisted + Duplicate-Safe)
+// ==========================================
+app.get('/api/pomodoro/sessions', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const userId = (req as any).user.id;
+  const tzOffset = clampTzOffsetMinutes(req.query.tzOffsetMinutes);
+  const todayKey = toLocalDateKey(Date.now(), tzOffset)!;
+  const weekStartKey = shiftDateKey(todayKey, -6);
+
+  const sessions = await FocusSessionModel.find({ userId }).sort({ completedAt: -1 }).limit(200).lean();
+  let todayFocusMinutes = 0;
+  let weeklyFocusMinutes = 0;
+  let totalFocusMinutes = 0;
+  let todaySessions = 0;
+  let weeklySessions = 0;
+  let totalSessions = 0;
+
+  for (const s of sessions as any[]) {
+    if (s.mode !== 'focus') continue;
+    const mins = Number(s.durationMinutes) || 0;
+    const dayKey = toLocalDateKey(s.completedAt, tzOffset);
+    totalFocusMinutes += mins;
+    totalSessions += 1;
+    if (dayKey === todayKey) {
+      todayFocusMinutes += mins;
+      todaySessions += 1;
+    }
+    if (dayKey && dayKey >= weekStartKey && dayKey <= todayKey) {
+      weeklyFocusMinutes += mins;
+      weeklySessions += 1;
+    }
+  }
+
+  return res.json({
+    todayFocusMinutes,
+    weeklyFocusMinutes,
+    totalFocusMinutes,
+    todaySessions,
+    weeklySessions,
+    totalSessions,
+    recentSessions: (sessions as any[]).slice(0, 30).map((s) => ({ ...s, id: s.id || s._id.toString() }))
+  });
+});
+
+app.post('/api/pomodoro/sessions', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const userId = (req as any).user.id;
+    const { sessionKey, mode = 'focus', durationMinutes, subject, completedAt } = req.body;
+
+    const cleanKey = String(sessionKey || '').trim();
+    if (cleanKey.length < 4 || cleanKey.length > 120) {
+      return res.status(400).json({ error: 'Valid sessionKey (4-120 characters) is required to prevent duplicates.' });
+    }
+    if (mode !== 'focus' && mode !== 'shortBreak' && mode !== 'longBreak') {
+      return res.status(400).json({ error: 'Invalid session mode.' });
+    }
+    const mins = Number(durationMinutes);
+    if (!Number.isFinite(mins) || mins < 1 || mins > 180) {
+      return res.status(400).json({ error: 'durationMinutes must be between 1 and 180.' });
+    }
+
+    const existing = await FocusSessionModel.findOne({ userId, sessionKey: cleanKey }).lean();
+    if (existing) {
+      return res.status(200).json({
+        session: { ...existing, id: (existing as any).id || (existing as any)._id.toString() },
+        duplicate: true
+      });
+    }
+
+    const isoTime =
+      completedAt && !Number.isNaN(new Date(String(completedAt)).getTime())
+        ? new Date(String(completedAt)).toISOString()
+        : new Date().toISOString();
+
+    const created = await FocusSessionModel.create({
+      id: `pomo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId,
+      sessionKey: cleanKey,
+      mode,
+      durationMinutes: Math.round(mins),
+      subject: subject ? String(subject).trim().slice(0, 100) : 'Deep Focus',
+      completedAt: isoTime
+    });
+
+    return res.status(201).json({ session: created.toJSON(), duplicate: false });
+  } catch (err: any) {
+    if (err?.code === 11000) {
+      const existing = await FocusSessionModel.findOne({
+        userId: (req as any).user.id,
+        sessionKey: String(req.body?.sessionKey || '').trim()
+      }).lean();
+      return res.status(200).json({ session: existing, duplicate: true });
+    }
+    return res.status(500).json({ error: err.message || 'Failed to save focus session.' });
+  }
 });
 
 // ==========================================
@@ -2822,6 +3059,306 @@ app.delete('/api/study-plans/:id', authenticateToken, async (req, res) => {
   const deleted = await StudyPlanModel.findOneAndDelete({ id: req.params.id, userId });
   if (!deleted) return res.status(404).json({ error: 'Study plan not found.' });
   return res.json({ success: true });
+});
+
+app.patch('/api/study-plans/:id/progress', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const userId = (req as any).user.id;
+    const { completedTaskKeys, completedWeekNumbers } = req.body;
+    const plan = await StudyPlanModel.findOne({ id: req.params.id, userId });
+    if (!plan) return res.status(404).json({ error: 'Study plan not found.' });
+
+    if (Array.isArray(completedTaskKeys)) {
+      (plan as any).completedTaskKeys = Array.from(new Set(completedTaskKeys.map(String))).slice(0, 500);
+    }
+    if (Array.isArray(completedWeekNumbers)) {
+      const weekSet = new Set(completedWeekNumbers.map(Number));
+      plan.weeks = plan.weeks.map((w: any) => ({
+        ...w,
+        completed: weekSet.has(w.weekNumber)
+      }));
+    } else if (Array.isArray(completedTaskKeys)) {
+      const keySet = new Set((plan as any).completedTaskKeys as string[]);
+      plan.weeks = plan.weeks.map((w: any) => {
+        const topics = Array.isArray(w.topicsToCover) ? w.topicsToCover : [];
+        const allTopicsDone =
+          topics.length > 0 && topics.every((_t: string, idx: number) => keySet.has(`w${w.weekNumber}-t${idx}`));
+        return { ...w, completed: allTopicsDone };
+      });
+    }
+
+    await plan.save();
+    return res.json({ studyPlan: plan.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to update study plan progress.' });
+  }
+});
+
+app.post('/api/study-plans/:id/sync-todo', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const userId = (req as any).user.id;
+    const plan = await StudyPlanModel.findOne({ id: req.params.id, userId }).lean() as any;
+    if (!plan) return res.status(404).json({ error: 'Study plan not found.' });
+
+    const { weekNumber, taskText, topicIndex, dueDate, priority } = req.body;
+    const cleanTask = String(taskText || '').trim();
+    if (!cleanTask) return res.status(400).json({ error: 'taskText is required.' });
+
+    const wNum = Number(weekNumber) || 1;
+    const matchedWeek = (plan.weeks || []).find((w: any) => w.weekNumber === wNum);
+    const subjectLabel = matchedWeek?.focusArea || `Sem ${plan.semester} Plan`;
+    const taskKey =
+      topicIndex !== undefined && Number.isInteger(Number(topicIndex))
+        ? `${plan.id}::w${wNum}::t${Number(topicIndex)}`
+        : `${plan.id}::w${wNum}::${cleanTask.toLowerCase().slice(0, 80)}`;
+
+    const existing = await TodoModel.findOne({ userId, sourcePlanTaskKey: taskKey }).lean();
+    if (existing) {
+      return res.status(409).json({
+        error: 'This task is already synced to your To-Do list.',
+        todo: { ...existing, id: (existing as any).id || (existing as any)._id.toString() }
+      });
+    }
+
+    const created = await TodoModel.create({
+      id: `td-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId,
+      title: cleanTask.slice(0, 200),
+      subject: String(subjectLabel).slice(0, 100),
+      category: 'Study Plan',
+      dueDate:
+        dueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(dueDate))
+          ? String(dueDate)
+          : new Date(Date.now() + wNum * 7 * 86400000).toISOString().split('T')[0],
+      priority: priority === 'low' || priority === 'high' ? priority : 'medium',
+      completed: false,
+      sourcePlanId: plan.id,
+      sourcePlanTaskKey: taskKey
+    });
+
+    return res.status(201).json({ todo: created.toJSON() });
+  } catch (err: any) {
+    if (err?.code === 11000) {
+      return res.status(409).json({ error: 'Task already synced to your To-Do list.' });
+    }
+    return res.status(500).json({ error: err.message || 'Failed to sync study plan task.' });
+  }
+});
+
+// ==========================================
+// 6B. STUDENT CONSOLIDATED PROGRESS & STREAK OVERVIEW (MongoDB Only)
+// ==========================================
+app.get('/api/progress/overview', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const userId = (req as any).user.id;
+    const tzOffset = clampTzOffsetMinutes(req.query.tzOffsetMinutes);
+    const todayKey = toLocalDateKey(Date.now(), tzOffset)!;
+    const weekStartKey = shiftDateKey(todayKey, -6);
+
+    const [todos, focusSessions, quizResults, codeSubs, totalProblemsCount, roadmapProgresses, studyPlans] =
+      await Promise.all([
+        TodoModel.find({ userId }).lean(),
+        FocusSessionModel.find({ userId, mode: 'focus' }).lean(),
+        QuizResultModel.find({ userId }).lean(),
+        CodeSubmissionModel.find({ userId }).lean(),
+        ProblemModel.countDocuments(),
+        RoadmapProgressModel.find({ userId }).lean(),
+        StudyPlanModel.find({ userId }).lean()
+      ]);
+
+    // 1. To-Do stats
+    let completedTodos = 0;
+    let pendingTodos = 0;
+    let overdueTodos = 0;
+    const activityDates = new Set<string>();
+    const dayBuckets = new Map<
+      string,
+      { focusMinutes: number; focusSessions: number; tasksCompleted: number; quizzesCompleted: number; codingSubmissions: number }
+    >();
+    const ensureBucket = (dayKey: string | null) => {
+      if (!dayKey) return null;
+      if (!dayBuckets.has(dayKey)) {
+        dayBuckets.set(dayKey, { focusMinutes: 0, focusSessions: 0, tasksCompleted: 0, quizzesCompleted: 0, codingSubmissions: 0 });
+      }
+      return dayBuckets.get(dayKey)!;
+    };
+
+    for (const t of todos as any[]) {
+      if (t.completed) {
+        completedTodos += 1;
+        const doneDate = toLocalDateKey(t.completedAt || t.updatedAt || t.createdAt, tzOffset);
+        if (doneDate) {
+          activityDates.add(doneDate);
+          const b = ensureBucket(doneDate);
+          if (b) b.tasksCompleted += 1;
+        }
+      } else {
+        pendingTodos += 1;
+        if (t.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(t.dueDate)) && String(t.dueDate) < todayKey) {
+          overdueTodos += 1;
+        }
+      }
+    }
+
+    // 2. Focus session stats
+    let todayFocusMinutes = 0;
+    let weeklyFocusMinutes = 0;
+    let totalFocusMinutes = 0;
+    for (const fsDoc of focusSessions as any[]) {
+      const mins = Number(fsDoc.durationMinutes) || 0;
+      totalFocusMinutes += mins;
+      const dayKey = toLocalDateKey(fsDoc.completedAt, tzOffset);
+      if (dayKey) {
+        activityDates.add(dayKey);
+        const b = ensureBucket(dayKey);
+        if (b) {
+          b.focusMinutes += mins;
+          b.focusSessions += 1;
+        }
+        if (dayKey === todayKey) todayFocusMinutes += mins;
+        if (dayKey >= weekStartKey && dayKey <= todayKey) weeklyFocusMinutes += mins;
+      }
+    }
+
+    // 3. Quiz performance stats
+    let avgQuizPct = 0;
+    let bestQuizPct = 0;
+    if (quizResults.length > 0) {
+      let sumPct = 0;
+      for (const q of quizResults as any[]) {
+        const pct = Number(q.percentage) || 0;
+        sumPct += pct;
+        if (pct > bestQuizPct) bestQuizPct = pct;
+        const dayKey = toLocalDateKey(q.completedAt || q.createdAt, tzOffset);
+        if (dayKey) {
+          activityDates.add(dayKey);
+          const b = ensureBucket(dayKey);
+          if (b) b.quizzesCompleted += 1;
+        }
+      }
+      avgQuizPct = Math.round(sumPct / quizResults.length);
+    }
+
+    // 4. Coding arena progress
+    const solvedSet = new Set<string>();
+    let acceptedSubmissions = 0;
+    for (const sub of codeSubs as any[]) {
+      if (sub.status === 'Accepted') {
+        acceptedSubmissions += 1;
+        solvedSet.add(String(sub.problemId));
+      }
+      const dayKey = toLocalDateKey(sub.createdAt, tzOffset);
+      if (dayKey) {
+        activityDates.add(dayKey);
+        const b = ensureBucket(dayKey);
+        if (b) b.codingSubmissions += 1;
+      }
+    }
+
+    // 5. Roadmaps progress
+    let completedMilestones = 0;
+    let trackedRoadmaps = 0;
+    for (const rp of roadmapProgresses as any[]) {
+      const mCount = Array.isArray(rp.completedMilestoneIds) ? rp.completedMilestoneIds.length : 0;
+      if (mCount > 0) {
+        trackedRoadmaps += 1;
+        completedMilestones += mCount;
+        const dayKey = toLocalDateKey(rp.updatedAt || rp.createdAt, tzOffset);
+        if (dayKey) activityDates.add(dayKey);
+      }
+    }
+
+    // 6. Study Plans completion
+    let planTotalTasks = 0;
+    let planCompletedTasks = 0;
+    for (const sp of studyPlans as any[]) {
+      const weeks = Array.isArray(sp.weeks) ? sp.weeks : [];
+      const keys = new Set(Array.isArray(sp.completedTaskKeys) ? sp.completedTaskKeys.map(String) : []);
+      let spTasks = 0;
+      weeks.forEach((w: any) => {
+        const topics = Array.isArray(w.topicsToCover) ? w.topicsToCover : [];
+        if (topics.length > 0) {
+          spTasks += topics.length;
+        } else {
+          spTasks += 1;
+          if (w.completed) planCompletedTasks += 1;
+        }
+      });
+      planTotalTasks += spTasks;
+      planCompletedTasks += Math.min(keys.size, spTasks);
+      if (keys.size > 0) {
+        const dayKey = toLocalDateKey(sp.updatedAt || sp.createdAt, tzOffset);
+        if (dayKey) activityDates.add(dayKey);
+      }
+    }
+
+    const streak = calculateStudyStreak(activityDates, todayKey);
+    // Sync authentic streak back cleanly when changed
+    await PlatformUserModel.updateOne({ id: userId }, { $set: { streakDays: streak.currentStreak } }).catch(() => {});
+
+    // 7-day rolling timeline (oldest -> today)
+    const weeklyActivity = Array.from({ length: 7 }, (_, i) => {
+      const dKey = shiftDateKey(weekStartKey, i);
+      const b = dayBuckets.get(dKey) || {
+        focusMinutes: 0,
+        focusSessions: 0,
+        tasksCompleted: 0,
+        quizzesCompleted: 0,
+        codingSubmissions: 0
+      };
+      const dt = new Date(`${dKey}T12:00:00Z`);
+      const label = dt.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+      return {
+        date: dKey,
+        label,
+        ...b,
+        totalActions: b.focusSessions + b.tasksCompleted + b.quizzesCompleted + b.codingSubmissions
+      };
+    });
+
+    return res.json({
+      todos: {
+        total: todos.length,
+        completed: completedTodos,
+        pending: pendingTodos,
+        overdue: overdueTodos
+      },
+      focus: {
+        todayMinutes: todayFocusMinutes,
+        weeklyMinutes: weeklyFocusMinutes,
+        totalMinutes: totalFocusMinutes,
+        completedSessions: focusSessions.length
+      },
+      quizzes: {
+        attempts: quizResults.length,
+        avgPercentage: avgQuizPct,
+        bestPercentage: bestQuizPct
+      },
+      coding: {
+        solved: solvedSet.size,
+        totalProblems: totalProblemsCount,
+        totalSubmissions: codeSubs.length,
+        acceptedSubmissions
+      },
+      roadmaps: {
+        trackedCount: trackedRoadmaps,
+        completedMilestones
+      },
+      studyPlans: {
+        totalPlans: studyPlans.length,
+        completedTasks: planCompletedTasks,
+        totalTasks: planTotalTasks,
+        completionPercent: planTotalTasks > 0 ? Math.round((planCompletedTasks / planTotalTasks) * 100) : 0
+      },
+      streak,
+      weeklyActivity
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to compute progress overview.' });
+  }
 });
 
 app.get('/api/resources', async (req, res) => {

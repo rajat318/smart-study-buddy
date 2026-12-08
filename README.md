@@ -33,8 +33,10 @@ A multi-degree academic preparation, study productivity, and AI-assisted learnin
 - **AI Study Planner & Career Guidance:** 4-week study/revision/practice schedules saved to MongoDB (`studyplans`), skill-gap analysis, ATS cover letter/outreach drafting, and Socratic coding help inside the **Coding & Practice Arena**.
 
 ### Productivity & Career Tracking
-- User-isolated MongoDB persistence for Study To-Do Tracker (`todos`), Career Roadmap progress (`roadmapprogresses`), Coding Problem submission history (`codesubmissions`), and Internship Kanban applications (`userapplications`).
-- Built-in Pomodoro focus timer.
+- **Pomodoro Focus Timer:** Wall-clock synchronized countdown preserving state across tab switches and page refreshes, configurable intervals, optional browser/audio alerts, and duplicate-safe MongoDB focus session logging (`focussessions`).
+- **Study To-Do Tracker & Study Planner:** User-isolated MongoDB task CRUD (`todos`) with categories, priorities, due dates, overdue/upcoming filters, plus persistent AI Study Plans (`studyplans`) with weekly topic completion and duplicate-safe To-Do synchronization.
+- **Student Progress & Genuine Study Streak:** Consolidated MongoDB analytics (`/api/progress/overview`) and timezone-aware consecutive-day streak computation built strictly from recorded study activity.
+- **Career Roadmaps & Internships:** Career Roadmap progress (`roadmapprogresses`), Coding Problem submission history (`codesubmissions`), Internship bookmarks (`internshipbookmarks`), and Kanban applications (`userapplications`).
 
 ### Admin Portal & Governance (`/admin`)
 - **Real-Time Analytics Overview:** Live MongoDB counts across students (active/suspended), degrees, specializations, subjects, PDF notes, PYQs, resources, coding problems, internships, career roadmaps, and AI telemetry.
@@ -101,3 +103,4 @@ Configure these variables in `.env.local` (never commit secret values):
 - **Phase 7 (Gemini AI Integration & Optimization):** Implemented — centralized rate-limiting, timeouts, retry/backoff, prompt-injection boundary guards, structured validation, and PDF summarization. TypeScript checks (`npm run lint`) and production bundling (`npm run build`) pass.
 - **Phase 8 (Admin Panel & Centralized Management):** Completed — live MongoDB analytics dashboard, academic/roadmap/content CRUD with duplicate & linked-deletion guards, student suspend/activate enforcement, persistent audit logs, AI operational monitoring, and live student dashboard synchronization.
 - **Phase 9 (Coding Arena & Internship Hub Improvements):** Completed — hidden test case protection, coding progress dashboard & submission history, Piston execution validation/isolation with graceful `503` service notice, internship work-mode/paid/bookmark filters, 5-stage Kanban tracker (`Saved`, `Applied`, `Interview`, `Selected`, `Rejected`), sample vs verified labeling, Career Roadmap integration across all degrees, and Admin test-case & internship management.
+- **Phase 10 (Student Productivity Tools & Progress Tracking):** Completed — wall-clock Pomodoro persistence & deduplicated `focussessions`, To-Do editing & overdue/upcoming filters, Study Plan progress tracking & duplicate-safe To-Do sync, and consolidated MongoDB Progress & Genuine Streak overview.
