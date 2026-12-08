@@ -103,9 +103,67 @@ const getJwtSecret = (): string => {
 const signAuthToken = (payload: { id: string; email: string; role: 'student' | 'admin' }) =>
   jwt.sign(payload, getJwtSecret(), { expiresIn: '7d' });
 
-// Middleware
-app.use(cors());
+// Middleware & Security Hardening
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+const configuredOrigins = new Set(
+  [
+    ...(process.env.ALLOWED_ORIGINS || '').split(','),
+    process.env.APP_URL || ''
+  ]
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+);
+
+app.use(
+  cors((req, callback) => {
+    const origin = req.headers.origin;
+    if (!origin) return callback(null, { origin: false });
+    const host = req.headers.host;
+    const isSameHost =
+      Boolean(host) && (origin === `http://${host}` || origin === `https://${host}`);
+    const isLocalDev =
+      process.env.NODE_ENV !== 'production' &&
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+    if (isSameHost || isLocalDev || configuredOrigins.has(origin.replace(/\/+$/, ''))) {
+      return callback(null, { origin: true, credentials: true });
+    }
+    return callback(null, { origin: false });
+  })
+);
 app.use(express.json({ limit: '10mb' }));
+
+// Strip MongoDB operator injection keys ($*, dot keys) from incoming HTTP inputs at the boundary
+const stripNoSqlOperators = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(stripNoSqlOperators);
+  if (value && typeof value === 'object') {
+    const cleanObj: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k.startsWith('$') || k.includes('.')) continue;
+      cleanObj[k] = stripNoSqlOperators(v);
+    }
+    return cleanObj;
+  }
+  return value;
+};
+
+app.use((req, _res, next) => {
+  if (req.body && typeof req.body === 'object') req.body = stripNoSqlOperators(req.body);
+  if (req.query && typeof req.query === 'object') {
+    for (const [k, v] of Object.entries(req.query)) {
+      if (k.startsWith('$') || (v && typeof v === 'object' && !Array.isArray(v))) {
+        delete (req.query as Record<string, unknown>)[k];
+      }
+    }
+  }
+  next();
+});
 
 const uploadsRootDirectory = path.join(process.cwd(), 'uploads');
 const notesUploadDirectory = path.join(uploadsRootDirectory, 'notes');
@@ -377,17 +435,27 @@ async function seedMongoDatabase() {
       badge: sem.badge
     }))
   );
-  const nullSemDocs = await SemesterConfigModel.find({
-    recordType: 'semester',
-    $or: [{ semesterId: { $exists: false } }, { semesterId: null }]
-  }).lean();
+  // Ensure existing platform users never keep plaintext passwords at rest
+  const allUsersForHashCheck = await PlatformUserModel.collection
+    .find({}, { projection: { _id: 1, password: 1 } })
+    .toArray();
+  for (const pu of allUsersForHashCheck as any[]) {
+    if (typeof pu.password === 'string' && pu.password.length > 0 && !isBcryptHash(pu.password)) {
+      const hashed = await bcrypt.hash(pu.password, BCRYPT_ROUNDS);
+      await PlatformUserModel.collection.updateOne({ _id: pu._id }, { $set: { password: hashed } });
+    }
+  }
+
+  const nullSemDocs = await SemesterConfigModel.collection
+    .find({ $or: [{ semesterId: { $exists: false } }, { semesterId: null }] })
+    .toArray();
   for (const doc of nullSemDocs as any[]) {
-    const fixedSemId = String(doc.id || `sem-${doc.degreeId}-${doc.number}-${doc._id}`);
-    await SemesterConfigModel.updateOne({ _id: doc._id }, { $set: { semesterId: fixedSemId } });
+    const fixedSemId = String(doc.id || (doc.degreeId && doc.number ? `sem-${doc.degreeId}-${doc.number}` : `legacy-${doc._id}`));
+    await SemesterConfigModel.collection.updateOne({ _id: doc._id }, { $set: { semesterId: fixedSemId } });
   }
   if ((await SemesterConfigModel.countDocuments({ recordType: 'semester' })) < semDocs.length) {
     await Promise.all(
-      semDocs.map((s) => SemesterConfigModel.updateOne({ id: s.id }, { $set: { semesterId: s.semesterId }, $setOnInsert: s }, { upsert: true }))
+      semDocs.map((s) => SemesterConfigModel.updateOne({ id: s.id }, { $setOnInsert: s }, { upsert: true }))
     );
   }
 
@@ -570,6 +638,21 @@ const db = {
 };
 
 const aiRateLimiter = createAiRateLimiter({ windowMs: 60_000, maxRequests: 25 });
+
+const authWindowMap = new Map<string, number[]>();
+const authRateLimiter = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const key = req.ip || 'anon';
+  const now = Date.now();
+  const hits = (authWindowMap.get(key) || []).filter((ts) => now - ts < 5 * 60_000);
+  if (hits.length >= 40) {
+    return res.status(429).json({
+      error: 'Too many authentication attempts. Please wait a few minutes and try again.'
+    });
+  }
+  hits.push(now);
+  authWindowMap.set(key, hits);
+  return next();
+};
 
 const codeRunWindowMap = new Map<string, number[]>();
 const codeRunLimiter = (req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -768,19 +851,30 @@ const attachDynamicCountsToSubjects = async (subjectsList: Subject[]): Promise<S
     PdfNoteModel.aggregate([{ $group: { _id: '$subjectId', count: { $sum: 1 } } }]),
     PyqModel.aggregate([{ $group: { _id: '$subjectId', count: { $sum: 1 } } }])
   ]);
-  const noteCountMap = new Map<string, number>();
-  for (const row of [...noteAgg, ...pdfAgg]) {
-    if (row?._id) noteCountMap.set(String(row._id), (noteCountMap.get(String(row._id)) || 0) + Number(row.count || 0));
-  }
-  const pyqCountMap = new Map<string, number>();
-  for (const row of pyqAgg) {
-    if (row?._id) pyqCountMap.set(String(row._id), Number(row.count || 0));
-  }
-  return subjectsList.map((s) => ({
-    ...s,
-    notesCount: noteCountMap.get(s.id) ?? s.notesCount ?? 0,
-    pyqCount: pyqCountMap.get(s.id) ?? 0
-  }));
+  const subjectCounts = Array.from(noteAgg.concat(pdfAgg));
+  const pyqCounts = Array.from(pyqAgg);
+  return subjectsList.map((s) => {
+    const prefix = `${s.id}-`;
+    let totalNotes = 0;
+    for (const row of subjectCounts) {
+      const rId = String(row?._id || '');
+      if (rId === s.id || rId.startsWith(prefix)) {
+        totalNotes += Number(row.count || 0);
+      }
+    }
+    let totalPyqs = 0;
+    for (const row of pyqCounts) {
+      const rId = String(row?._id || '');
+      if (rId === s.id || rId.startsWith(prefix)) {
+        totalPyqs += Number(row.count || 0);
+      }
+    }
+    return {
+      ...s,
+      notesCount: totalNotes || s.notesCount || 0,
+      pyqCount: totalPyqs
+    };
+  });
 };
 
 const getMergedNotesFromDb = async (degreeFilter?: DegreeId | null, semesterFilter?: number | null): Promise<Note[]> => {
@@ -1103,7 +1197,7 @@ app.post('/api/subjects', verifyAdminToken, async (req, res) => {
 // ==========================================
 // 2. AUTHENTICATION & USER PROFILE
 // ==========================================
-app.post('/api/auth/register', async (req, res) => {
+app.post('/api/auth/register', authRateLimiter, async (req, res) => {
   try {
     await dbConnectionPromise;
     const { name, email, password, degreeId, specializationId, semester, bcaSemester, college, targetCareer } = req.body;
@@ -1194,7 +1288,7 @@ app.post('/api/auth/register', async (req, res) => {
   }
 });
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', authRateLimiter, async (req, res) => {
   try {
     await dbConnectionPromise;
     const { email, password } = req.body;
@@ -1229,12 +1323,19 @@ app.post('/api/auth/login', async (req, res) => {
       return res.json({ user: { ...safeUser, token } });
     }
 
+    if (process.env.MONGODB_URI) {
+      return res.status(503).json({ error: 'Database unavailable. Unable to authenticate right now.' });
+    }
+
     const localUser = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
     if (!localUser) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
     if (localUser.role !== 'student') {
       return res.status(403).json({ error: 'Please sign in through the Faculty Admin Portal.' });
+    }
+    if ((localUser as any).status === 'suspended') {
+      return res.status(403).json({ error: 'Your account has been suspended by an administrator.', code: 'ACCOUNT_SUSPENDED' });
     }
     const valid = await verifyAndUpgradePassword(rawPassword, localUser.password, localUser.id, false);
     if (!valid) {
@@ -1252,7 +1353,7 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-app.post('/api/auth/admin/login', async (req, res) => {
+app.post('/api/auth/admin/login', authRateLimiter, async (req, res) => {
   try {
     await dbConnectionPromise;
     const { email, password } = req.body;
@@ -1286,6 +1387,10 @@ app.post('/api/auth/admin/login', async (req, res) => {
         details: 'Authenticated via Admin Faculty Desk'
       });
       return res.json({ user: { ...safeUser, token } });
+    }
+
+    if (process.env.MONGODB_URI) {
+      return res.status(503).json({ error: 'Database unavailable. Unable to authenticate admin right now.' });
     }
 
     const user = db.users.find((candidate) =>
@@ -5324,7 +5429,7 @@ async function connectToDatabase() {
     await seedMongoDatabase();
     console.log('MongoDB connection established.');
   } catch (error) {
-    console.error('MongoDB connection failed; using the in-memory data store.', error);
+    console.error('MongoDB connection failed:', error instanceof Error ? error.message : 'Unknown error');
   }
 }
 
@@ -5332,6 +5437,14 @@ async function startServer() {
   if (!process.env.JWT_SECRET?.trim()) {
     console.error('⚠️ Configuration error: JWT_SECRET environment variable is not set. Authentication endpoints will fail closed until configured.');
   }
+
+  // Final sanitized Express error handler (never expose internal stack traces)
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(err);
+    const status = err?.status || err?.statusCode || 500;
+    const message = status < 500 ? (err?.message || 'Bad Request') : 'Internal server error.';
+    return res.status(status).json({ error: message });
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
