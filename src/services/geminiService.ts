@@ -34,6 +34,13 @@ export const setGeminiClientFactory = (factory: (() => GeminiClientLike) | null)
 export const getGeminiModelId = (): string =>
   process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
 
+export const getGeminiFallbackModelId = (): string | null => {
+  const raw = process.env.GEMINI_FALLBACK_MODEL;
+  if (raw !== undefined) return raw.trim() || null;
+  const primary = getGeminiModelId();
+  return primary === 'gemini-3.6-flash' ? null : 'gemini-3.6-flash';
+};
+
 export const getGeminiTimeoutMs = (): number => {
   const raw = Number(process.env.GEMINI_TIMEOUT_MS);
   return Number.isFinite(raw) && raw >= 3000 ? raw : 25000;
@@ -145,14 +152,17 @@ const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number): Promise<T
   }
 };
 
-const executeWithRetry = async <T>(operation: () => Promise<T>): Promise<T> => {
+const executeWithRetry = async <T>(operation: (modelId: string) => Promise<T>): Promise<T> => {
   const maxRetries = getGeminiMaxRetries();
   const timeoutMs = getGeminiTimeoutMs();
+  const primaryModel = getGeminiModelId();
+  const fallbackModel = getGeminiFallbackModelId();
   let lastError: any;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const activeModel = attempt === maxRetries && fallbackModel && attempt > 0 ? fallbackModel : primaryModel;
     try {
-      return await withTimeout(operation(), timeoutMs);
+      return await withTimeout(operation(activeModel), timeoutMs);
     } catch (err: any) {
       lastError = err;
       if (attempt < maxRetries && isTransientError(err)) {
@@ -254,9 +264,8 @@ export const generateStructuredContent = async <T = any>(
 
   const work = (async () => {
     const ai = getGeminiClient();
-    const model = getGeminiModelId();
 
-    const result = await executeWithRetry(() =>
+    const result = await executeWithRetry((model) =>
       ai.models.generateContent({
         model,
         contents,
@@ -313,7 +322,6 @@ export const sendTutorTurn = async (params: {
 
   const work = (async () => {
     const ai = getGeminiClient();
-    const model = getGeminiModelId();
 
     const mappedHistory = history
       .filter((h) => h && typeof h.text === 'string' && h.text.trim().length > 0)
@@ -328,15 +336,14 @@ export const sendTutorTurn = async (params: {
       mappedHistory.shift();
     }
 
-    const chat = ai.chats.create({
-      model,
-      history: mappedHistory,
-      config: { systemInstruction }
+    const response = await executeWithRetry((model) => {
+      const chat = ai.chats.create({
+        model,
+        history: mappedHistory,
+        config: { systemInstruction }
+      });
+      return chat.sendMessage({ message: sanitizeAcademicText(message, 4000) });
     });
-
-    const response = await executeWithRetry(() =>
-      chat.sendMessage({ message: sanitizeAcademicText(message, 4000) })
-    );
 
     const replyText = response?.text?.trim();
     if (!replyText) {

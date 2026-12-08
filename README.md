@@ -1,20 +1,94 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Smart Study Buddy
 
-# Run and deploy your AI Studio app
+A multi-degree academic preparation, study productivity, and AI-assisted learning platform built with React, TypeScript, Express, MongoDB, and the Google Gemini API. Supports **B.Tech**, **BCA Honours**, **Law (BA/BBA LLB)**, and **Multimedia & Design** curricula across all semesters.
 
-This contains everything you need to run your app locally.
+---
 
-View your app in AI Studio: https://ai.studio/apps/22604611-7097-491b-93cd-be85a173d07e
+## Tech Stack
 
-## Run Locally
+- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, React Router v7, Monaco Editor, Lucide Icons, Motion
+- **Backend:** Node.js, Express 4, Multer (PDF uploads), JWT (`jsonwebtoken`), password hashing (`bcryptjs`)
+- **Database:** MongoDB with Mongoose 9
+- **AI Integration:** Google GenAI SDK (`@google/genai`) with centralized retry, rate-limiting, caching, and prompt-injection guards
 
-**Prerequisites:**  Node.js
+---
 
+## Implemented Features
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+### Authentication & Role-Based Access Control
+- Persistent student and admin accounts in MongoDB (`platformusers`) using `bcryptjs` password hashing.
+- JWT authentication (`JWT_SECRET` required via environment variable), route guards, and profile synchronization (`degreeId`, `specializationId`, `semester`).
+- Separate Admin Faculty Desk protected by strict admin role verification (`403` rejection for non-admin users).
+
+### Academic Curriculum, Notes, PYQs & Learning Resources
+- **Dynamic Multi-Degree Curriculum:** Semester-by-semester subject catalog synchronized with MongoDB (`degrees`, `subjects`) with live notes and PYQ counts.
+- **PDF Notes Repository:** Admin PDF uploads (with MIME/extension and `%PDF-` magic-header validation) + student search, filtering by semester/subject/module/format, embedded PDF preview modal, and direct download.
+- **Previous Year Question Papers (PYQs):** Dedicated `pyqs` archive filterable by degree, semester, subject, examination year, and examination type (`End-Sem`, `Mid-Sem`, `Supplementary`, `Internal`, `Practical`), clearly separated from AI practice papers.
+- **Learning Resources:** YouTube videos/playlists, PDF notes, documentation, and reference books organized by curriculum with URL validation.
+
+### Gemini AI Features (`src/services/geminiService.ts`)
+- **AI Academic Tutor:** Multi-turn chat tutor retaining user and assistant conversation history with degree, specialization, semester, and syllabus context.
+- **AI Notes Summarizer & Flashcards:** Summarizes both pasted notes and uploaded/stored PDFs (up to 20 MB) into executive summaries, concepts/definitions, formulas/syntax rules, revision takeaways, and flashcards.
+- **AI Quiz Generator & Practice Question Papers:** Curriculum-aligned MCQ quizzes (scored and saved to MongoDB `quizresults`) plus simulated practice papers with marking guidance, print, and download.
+- **AI Study Planner & Career Guidance:** 4-week study/revision/practice schedules saved to MongoDB (`studyplans`), skill-gap analysis, ATS cover letter/outreach drafting, and Socratic coding help inside the **Coding & Practice Arena**.
+
+### Productivity & Career Tracking
+- User-isolated MongoDB persistence for Study To-Do Tracker (`todos`), Career Roadmap progress (`roadmapprogresses`), Coding Problem submission history (`codesubmissions`), and Internship Kanban applications (`userapplications`).
+- Built-in Pomodoro focus timer.
+
+---
+
+## Local Installation
+
+### Prerequisites
+- Node.js 20+ (tested on Node v22)
+- MongoDB instance (local or MongoDB Atlas)
+- Google Gemini API key
+
+### Setup
+
+1. Clone the repository and install dependencies:
+   ```bash
+   git clone https://github.com/rajat318/smart-study-buddy.git
+   cd smart-study-buddy
+   npm install
+   ```
+
+2. Create a `.env.local` file in the project root (based on `.env.example`) and configure the required environment variables (see below). Never commit `.env` or `.env.local`.
+
+3. Run in development mode (Express + Vite middleware on port 3000):
+   ```bash
+   npm run dev
+   ```
+
+4. Build and start in production mode:
+   ```bash
+   npm run lint
+   npm run build
+   npm start
+   ```
+
+---
+
+## Environment Variables
+
+Configure these variables in `.env.local` (never commit secret values):
+
+| Variable | Description |
+|---|---|
+| `GEMINI_API_KEY` | Server-side Google Gemini API key |
+| `GEMINI_MODEL` | Primary Gemini Flash model ID (e.g., `gemini-3.5-flash-lite`) |
+| `GEMINI_FALLBACK_MODEL` | Fallback Gemini Flash model ID used on transient overload errors |
+| `MONGODB_URI` | MongoDB connection string |
+| `JWT_SECRET` | Cryptographically random secret used to sign and verify JWT tokens |
+| `APP_URL` | Application base URL (optional) |
+| `PORT` | Server HTTP port (defaults to `3000`) |
+
+---
+
+## Development Status
+
+- **Phase 4 (Auth & Security):** Completed — bcryptjs password hashing, JWT RBAC, dynamic academic profile initialization.
+- **Phase 5 (MongoDB Persistence):** Completed — unified canonical Mongoose collections with user ownership isolation.
+- **Phase 6 (Notes, PYQs & Learning Resources):** Completed — Admin PDF/PYQ uploads, student viewers/filters, resource validation.
+- **Phase 7 (Gemini AI Integration & Optimization):** Implemented — centralized rate-limiting, timeouts, retry/backoff, prompt-injection boundary guards, structured validation, and PDF summarization. TypeScript checks (`npm run lint`) and production bundling (`npm run build`) pass.
