@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { 
   SUPPORTED_DEGREES,
   DEGREE_SEMESTERS,
@@ -23,25 +23,26 @@ import {
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
 import { SemesterView } from './components/SemesterView';
-import { SubjectDetailModal } from './components/SubjectDetailModal';
-import { PdfViewerModal } from './components/PdfViewerModal';
-import { AiQuizGeneratorModal } from './components/AiQuizGeneratorModal';
-import { AiNoteSummarizerModal } from './components/AiNoteSummarizerModal';
-import { AiQuestionPaperModal } from './components/AiQuestionPaperModal';
-import { AiStudyPlannerModal } from './components/AiStudyPlannerModal';
-import { AiTutorChatModal } from './components/AiTutorChatModal';
 import { DegreeSelectorModal } from './components/DegreeSelectorModal';
-import { PomodoroTimer } from './components/PomodoroTimer';
-import { TodoTracker } from './components/TodoTracker';
-import { CareerRoadmaps } from './components/CareerRoadmaps';
-import { CodingArena } from './components/CodingArena';
-import { UniversalInternshipHub } from './components/UniversalInternshipHub';
-import { AdminPanel } from './components/AdminPanel';
-import { StudentResources } from './components/StudentResources';
-import { NotesHub } from './components/NotesHub';
-import { PyqHub } from './components/PyqHub';
-import { StudyPlannerPanel } from './components/StudyPlannerPanel';
-import { StudentProgressDashboard } from './components/StudentProgressDashboard';
+
+const SubjectDetailModal = lazy(() => import('./components/SubjectDetailModal').then((m) => ({ default: m.SubjectDetailModal })));
+const PdfViewerModal = lazy(() => import('./components/PdfViewerModal').then((m) => ({ default: m.PdfViewerModal })));
+const AiQuizGeneratorModal = lazy(() => import('./components/AiQuizGeneratorModal').then((m) => ({ default: m.AiQuizGeneratorModal })));
+const AiNoteSummarizerModal = lazy(() => import('./components/AiNoteSummarizerModal').then((m) => ({ default: m.AiNoteSummarizerModal })));
+const AiQuestionPaperModal = lazy(() => import('./components/AiQuestionPaperModal').then((m) => ({ default: m.AiQuestionPaperModal })));
+const AiStudyPlannerModal = lazy(() => import('./components/AiStudyPlannerModal').then((m) => ({ default: m.AiStudyPlannerModal })));
+const AiTutorChatModal = lazy(() => import('./components/AiTutorChatModal').then((m) => ({ default: m.AiTutorChatModal })));
+const PomodoroTimer = lazy(() => import('./components/PomodoroTimer').then((m) => ({ default: m.PomodoroTimer })));
+const TodoTracker = lazy(() => import('./components/TodoTracker').then((m) => ({ default: m.TodoTracker })));
+const CareerRoadmaps = lazy(() => import('./components/CareerRoadmaps').then((m) => ({ default: m.CareerRoadmaps })));
+const CodingArena = lazy(() => import('./components/CodingArena').then((m) => ({ default: m.CodingArena })));
+const UniversalInternshipHub = lazy(() => import('./components/UniversalInternshipHub').then((m) => ({ default: m.UniversalInternshipHub })));
+const AdminPanel = lazy(() => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })));
+const StudentResources = lazy(() => import('./components/StudentResources').then((m) => ({ default: m.StudentResources })));
+const NotesHub = lazy(() => import('./components/NotesHub').then((m) => ({ default: m.NotesHub })));
+const PyqHub = lazy(() => import('./components/PyqHub').then((m) => ({ default: m.PyqHub })));
+const StudyPlannerPanel = lazy(() => import('./components/StudyPlannerPanel').then((m) => ({ default: m.StudyPlannerPanel })));
+const StudentProgressDashboard = lazy(() => import('./components/StudentProgressDashboard').then((m) => ({ default: m.StudentProgressDashboard })));
 
 import { 
   Sparkles, 
@@ -529,6 +530,7 @@ export default function App({ adminOnly = false }: AppProps) {
 
         {/* Dynamic Main Stage View */}
         <main className="flex-1 min-w-0 min-h-0 p-4 sm:p-6 lg:p-8 lg:overflow-y-auto">
+          <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">Loading module...</div>}>
           
           {/* TAB 1: Curriculum & Semester View */}
           {activeTab === 'curriculum' && (
@@ -774,10 +776,12 @@ export default function App({ adminOnly = false }: AppProps) {
             />
           )}
 
+          </Suspense>
         </main>
       </div>
 
       {/* ALL MODAL OVERLAYS */}
+      <Suspense fallback={null}>
 
       {/* Degree & Specialization Program Selector Modal */}
       <DegreeSelectorModal
@@ -891,6 +895,7 @@ export default function App({ adminOnly = false }: AppProps) {
             .flatMap((s) => s.topics || [])}
         />
       )}
+      </Suspense>
 
     </div>
   );

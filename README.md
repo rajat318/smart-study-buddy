@@ -90,6 +90,7 @@ Configure these variables in `.env.local` (never commit secret values):
 | `JWT_SECRET` | Cryptographically random secret used to sign and verify JWT tokens |
 | `PISTON_API_URL` | Piston execution API base URL (optional; defaults to `https://emkc.org/api/v2/piston`) |
 | `PISTON_API_KEY` | Optional authorization token for whitelisted or self-hosted Piston execution endpoints |
+| `ALLOWED_ORIGINS` | Comma-separated allowed CORS origins for deployed frontends (same-host allowed automatically) |
 | `APP_URL` | Application base URL (optional) |
 | `PORT` | Server HTTP port (defaults to `3000`) |
 
@@ -104,3 +105,4 @@ Configure these variables in `.env.local` (never commit secret values):
 - **Phase 8 (Admin Panel & Centralized Management):** Completed — live MongoDB analytics dashboard, academic/roadmap/content CRUD with duplicate & linked-deletion guards, student suspend/activate enforcement, persistent audit logs, AI operational monitoring, and live student dashboard synchronization.
 - **Phase 9 (Coding Arena & Internship Hub Improvements):** Completed — hidden test case protection, coding progress dashboard & submission history, Piston execution validation/isolation with graceful `503` service notice, internship work-mode/paid/bookmark filters, 5-stage Kanban tracker (`Saved`, `Applied`, `Interview`, `Selected`, `Rejected`), sample vs verified labeling, Career Roadmap integration across all degrees, and Admin test-case & internship management.
 - **Phase 10 (Student Productivity Tools & Progress Tracking):** Completed — wall-clock Pomodoro persistence & deduplicated `focussessions`, To-Do editing & overdue/upcoming filters, Study Plan progress tracking & duplicate-safe To-Do sync, and consolidated MongoDB Progress & Genuine Streak overview.
+- **Phase 11 (Final Audit, Performance & Readiness):** Completed — strict CORS/security headers, HTTP-boundary NoSQL operator stripping, auth rate limiting, safe `npm audit fix`, bundle splitting/lazy loading (`~285 kB` main chunk), Chromium CDP responsive checks, full regression pass, and [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md).
