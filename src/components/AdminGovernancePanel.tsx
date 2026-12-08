@@ -10,7 +10,7 @@ import {
   ShieldAlert,
   Timer,
 } from 'lucide-react';
-import { AdminAuditLog, AiUsageSummary } from '../types';
+import { AdminAuditLog, AiUsageSummary, CodeExecutionStatusResponse } from '../types';
 
 interface AdminGovernancePanelProps {
   mode: 'audit-logs' | 'ai-monitoring';
@@ -34,6 +34,7 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({ mode
   const [searchQuery, setSearchQuery] = useState('');
 
   const [aiSummary, setAiSummary] = useState<AiUsageSummary | null>(null);
+  const [sandboxStatus, setSandboxStatus] = useState<CodeExecutionStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -68,12 +69,16 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({ mode
     setLoading(true);
     setError('');
     try {
-      const res = await fetch('/api/admin/ai-monitoring', {
-        headers: getAuthHeaders(),
-      });
+      const [res, sandboxRes] = await Promise.all([
+        fetch('/api/admin/ai-monitoring', { headers: getAuthHeaders() }),
+        fetch('/api/code/status')
+      ]);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load AI usage metrics.');
       setAiSummary(data as AiUsageSummary);
+      if (sandboxRes.ok) {
+        setSandboxStatus((await sandboxRes.json()) as CodeExecutionStatusResponse);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Unable to load AI usage metrics.');
     } finally {
@@ -167,6 +172,29 @@ export const AdminGovernancePanel: React.FC<AdminGovernancePanelProps> = ({ mode
             <p className="text-[11px] text-slate-400 mt-0.5">{summary.cachedHits} cached hits</p>
           </div>
         </div>
+
+        {sandboxStatus && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                Code Execution Service Diagnostics ({sandboxStatus.provider})
+              </div>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                  sandboxStatus.available
+                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                }`}
+              >
+                {sandboxStatus.available ? 'Connected' : 'Unavailable'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">{sandboxStatus.statusMessage}</p>
+            <p className="text-[11px] text-slate-400">
+              Languages: {sandboxStatus.supportedLanguages.join(', ')} • Timeout: {sandboxStatus.runTimeoutMs} ms
+            </p>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
