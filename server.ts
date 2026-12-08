@@ -19,6 +19,7 @@ import {
   handleAiErrorResponse,
   sanitizeAcademicText,
   sendTutorTurn,
+  setAiUsageRecorder,
   wrapUntrustedAcademicContent
 } from './src/services/geminiService';
 import { 
@@ -54,6 +55,9 @@ import {
 } from './src/types';
 import { generateCareerGuidance, getAcademicRoadmap } from './src/controllers/careerController';
 import {
+  AdminAuditLogModel,
+  AiUsageLogModel,
+  CareerRoadmapModel,
   CodeSubmissionModel,
   DegreeModel,
   InternshipOpportunityModel,
@@ -66,6 +70,7 @@ import {
   QuizResultModel,
   ResourceModel,
   RoadmapProgressModel,
+  SemesterConfigModel,
   StudyPlanModel,
   SubjectModel,
   TodoModel,
@@ -348,6 +353,41 @@ async function seedMongoDatabase() {
     );
     console.log('Non-destructive Phase 5 MongoDB catalog sync completed.');
   }
+
+  // 3. Non-destructive Phase 8 sync for Career Roadmaps & Semester Configs (only if empty)
+  if ((await CareerRoadmapModel.countDocuments()) === 0) {
+    await Promise.all(
+      ALL_CAREER_ROADMAPS.map((roadmap) =>
+        CareerRoadmapModel.updateOne({ id: roadmap.id }, { $setOnInsert: roadmap }, { upsert: true })
+      )
+    );
+  }
+  const semDocs = Object.entries(DEGREE_SEMESTERS).flatMap(([degId, list]) =>
+    list.map((sem) => ({
+      id: `sem-${degId}-${sem.number}`,
+      semesterId: `sem-${degId}-${sem.number}`,
+      recordType: 'semester' as const,
+      degreeId: degId,
+      number: sem.number,
+      title: sem.title,
+      description: sem.description,
+      subjectCount: sem.subjectCount,
+      badge: sem.badge
+    }))
+  );
+  const nullSemDocs = await SemesterConfigModel.find({
+    recordType: 'semester',
+    $or: [{ semesterId: { $exists: false } }, { semesterId: null }]
+  }).lean();
+  for (const doc of nullSemDocs as any[]) {
+    const fixedSemId = String(doc.id || `sem-${doc.degreeId}-${doc.number}-${doc._id}`);
+    await SemesterConfigModel.updateOne({ _id: doc._id }, { $set: { semesterId: fixedSemId } });
+  }
+  if ((await SemesterConfigModel.countDocuments({ recordType: 'semester' })) < semDocs.length) {
+    await Promise.all(
+      semDocs.map((s) => SemesterConfigModel.updateOne({ id: s.id }, { $set: { semesterId: s.semesterId }, $setOnInsert: s }, { upsert: true }))
+    );
+  }
 }
 
 // In-Memory Database Stores initialized with multi-degree catalog
@@ -542,15 +582,17 @@ const optionalSummarizePdfMiddleware = (req: express.Request, res: express.Respo
   next();
 };
 
-// Helper: Normalize degree string (e.g. 'BTech' -> 'btech', 'BCA' -> 'bca')
+// Helper: Normalize degree string (e.g. 'BTech' -> 'btech', 'BCA' -> 'bca') while preserving custom degree slugs
 const normalizeDegreeId = (input: string | undefined): DegreeId => {
   if (!input) return 'btech';
-  const clean = input.toLowerCase().replace(/[^a-z]/g, '');
-  if (clean.includes('tech') || clean === 'btech') return 'btech';
+  const slug = input.toLowerCase().replace(/[^a-z0-9-]/g, '');
+  const clean = slug.replace(/-/g, '');
+  if (clean === 'btech' || clean.includes('bachelorengineer') || clean.includes('bacheloroftech') || clean === 'btechcse') return 'btech';
   if (clean.includes('bca')) return 'bca';
   if (clean.includes('law') || clean.includes('llb')) return 'law';
-  if (clean.includes('multimedia') || clean.includes('anim') || clean.includes('vfx') || clean.includes('media')) return 'multimedia';
-  return 'btech';
+  if (clean.includes('multimedia') || clean.includes('anim') || clean.includes('vfx')) return 'multimedia';
+  if (clean.includes('tech') && !clean.includes('mtech')) return 'btech';
+  return (slug || 'btech') as DegreeId;
 };
 
 const isBcryptHash = (value: string | undefined): boolean =>
@@ -588,8 +630,56 @@ const sanitizePlatformUser = (rawUser: any): User => {
     college: plain.college || 'Institute of Engineering & Technology',
     targetCareer: plain.targetCareer || 'Software & AI Engineer',
     streakDays: typeof plain.streakDays === 'number' ? plain.streakDays : 1,
+    status: plain.status === 'suspended' ? 'suspended' : 'active',
     createdAt: plain.createdAt ? new Date(plain.createdAt).toISOString() : new Date().toISOString()
   };
+};
+
+setAiUsageRecorder(async (event) => {
+  try {
+    if (mongoose.connection.readyState !== 1) return;
+    await AiUsageLogModel.create({
+      id: `aiu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      feature: event.feature,
+      status: event.status,
+      statusCode: event.statusCode,
+      latencyMs: event.latencyMs,
+      cached: event.cached,
+      errorCode: event.errorCode,
+      createdAt: new Date().toISOString()
+    });
+  } catch {
+    // Non-blocking audit telemetry
+  }
+});
+
+const recordAdminAudit = async (
+  adminActor: { id?: string; email?: string } | express.Request,
+  entry: {
+    action: string;
+    entityType: string;
+    entityId: string;
+    targetLabel: string;
+    details?: string;
+  }
+) => {
+  try {
+    if (mongoose.connection.readyState !== 1) return;
+    const actor = (adminActor as any)?.user ? (adminActor as any).user : adminActor;
+    await AdminAuditLogModel.create({
+      id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      adminId: String(actor?.id || 'admin'),
+      adminEmail: String(actor?.email || 'admin@studybuddy.edu'),
+      action: entry.action,
+      entityType: entry.entityType,
+      entityId: String(entry.entityId || 'unknown'),
+      targetLabel: sanitizeAcademicText(entry.targetLabel, 140) || 'Record',
+      details: sanitizeAcademicText(entry.details, 220),
+      createdAt: new Date().toISOString()
+    });
+  } catch {
+    // Non-blocking audit log
+  }
 };
 
 const requireDatabase = async (res: express.Response): Promise<boolean> => {
@@ -750,12 +840,25 @@ const authenticateToken = (req: express.Request, res: express.Response, next: ex
     return res.status(401).json({ error: 'Authentication required. No token provided.' });
   }
 
-  jwt.verify(token, secret, (err: any, decoded: any) => {
+  jwt.verify(token, secret, async (err: any, decoded: any) => {
     if (err) {
       if (err.name === 'TokenExpiredError') {
         return res.status(401).json({ error: 'Session expired. Please log in again.', code: 'TOKEN_EXPIRED' });
       }
       return res.status(401).json({ error: 'Invalid authentication token.', code: 'INVALID_TOKEN' });
+    }
+    try {
+      if (mongoose.connection.readyState === 1 && decoded?.id && decoded?.role !== 'admin') {
+        const account = await PlatformUserModel.findOne({ id: decoded.id }, { status: 1 }).lean() as any;
+        if (account && account.status === 'suspended') {
+          return res.status(403).json({
+            error: 'Your account has been suspended by an administrator.',
+            code: 'ACCOUNT_SUSPENDED'
+          });
+        }
+      }
+    } catch {
+      // Allow downstream requireDatabase check if DB drops transiently
     }
     (req as any).user = decoded;
     next();
@@ -848,7 +951,10 @@ app.get('/api/curriculum/subjects', async (req, res) => {
 
     const degreeDoc = await DegreeModel.findOne({ $or: [{ id: degreeId }, { degreeId }] }).lean();
     const degreeInfo = degreeDoc ? { ...degreeDoc, id: (degreeDoc as any).id || (degreeDoc as any).degreeId } : (SUPPORTED_DEGREES.find((d) => d.id === degreeId) || SUPPORTED_DEGREES[0]);
-    const semestersList = DEGREE_SEMESTERS[degreeId] || DEGREE_SEMESTERS['btech'];
+    const dbSemesters = await SemesterConfigModel.find({ recordType: 'semester', degreeId }).sort({ number: 1 }).lean();
+    const semestersList = dbSemesters.length > 0
+      ? dbSemesters.map((s: any) => ({ ...s, id: s.id || `sem-${degreeId}-${s.number}` }))
+      : (DEGREE_SEMESTERS[degreeId] || DEGREE_SEMESTERS['btech']);
 
     return res.json({
       degree: degreeInfo,
@@ -865,8 +971,18 @@ app.get('/api/curriculum/subjects', async (req, res) => {
   }
 });
 
-app.get('/api/semesters', (req, res) => {
+app.get('/api/semesters', async (req, res) => {
+  await dbConnectionPromise;
   const degreeId = normalizeDegreeId(req.query.degree as string);
+  if (mongoose.connection.readyState === 1) {
+    const dbSemesters = await SemesterConfigModel.find({ recordType: 'semester', degreeId }).sort({ number: 1 }).lean();
+    if (dbSemesters.length > 0) {
+      return res.json({
+        semesters: dbSemesters.map((s: any) => ({ ...s, id: s.id || `sem-${degreeId}-${s.number}` })),
+        degreeId
+      });
+    }
+  }
   const list = DEGREE_SEMESTERS[degreeId] || DEGREE_SEMESTERS['btech'];
   return res.json({ semesters: list, degreeId });
 });
@@ -1065,6 +1181,9 @@ app.post('/api/auth/login', async (req, res) => {
       if (user.role !== 'student') {
         return res.status(403).json({ error: 'Please sign in through the Faculty Admin Portal.' });
       }
+      if ((user as any).status === 'suspended') {
+        return res.status(403).json({ error: 'Your account has been suspended by an administrator.', code: 'ACCOUNT_SUSPENDED' });
+      }
       const valid = await verifyAndUpgradePassword(rawPassword, user.password, user.id, true);
       if (!valid) {
         return res.status(401).json({ error: 'Invalid email or password.' });
@@ -1124,6 +1243,13 @@ app.post('/api/auth/admin/login', async (req, res) => {
 
       const safeUser = sanitizePlatformUser(user);
       const token = signAuthToken({ id: safeUser.id, email: safeUser.email, role: 'admin' });
+      await recordAdminAudit({ id: safeUser.id, email: safeUser.email }, {
+        action: 'ADMIN_LOGIN',
+        entityType: 'auth',
+        entityId: safeUser.id,
+        targetLabel: safeUser.email,
+        details: 'Authenticated via Admin Faculty Desk'
+      });
       return res.json({ user: { ...safeUser, token } });
     }
 
@@ -1168,36 +1294,471 @@ app.get('/api/auth/admin/me', verifyAdminToken, async (req, res) => {
 // ==========================================
 app.get('/api/admin/analytics', verifyAdminToken, async (_req, res) => {
   if (!(await requireDatabase(res))) return;
-  const [students, courses, pdfs, pyqs, resources] = await Promise.all([
+  const [
+    students,
+    activeStudents,
+    suspendedStudents,
+    degreesDocs,
+    courses,
+    pdfs,
+    notes,
+    pyqs,
+    resources,
+    problems,
+    internships,
+    roadmaps,
+    recentStudentsRaw,
+    recentActivityRaw,
+    aiAgg
+  ] = await Promise.all([
     PlatformUserModel.countDocuments({ role: 'student' }),
+    PlatformUserModel.countDocuments({ role: 'student', status: { $ne: 'suspended' } }),
+    PlatformUserModel.countDocuments({ role: 'student', status: 'suspended' }),
+    DegreeModel.find({}, { specializations: 1 }).lean(),
     SubjectModel.countDocuments(),
     PdfNoteModel.countDocuments(),
+    NoteModel.countDocuments(),
     PyqModel.countDocuments(),
-    ResourceModel.countDocuments()
+    ResourceModel.countDocuments(),
+    ProblemModel.countDocuments(),
+    InternshipOpportunityModel.countDocuments(),
+    CareerRoadmapModel.countDocuments(),
+    PlatformUserModel.find({ role: 'student' }).sort({ createdAt: -1 }).limit(5).lean(),
+    AdminAuditLogModel.find().sort({ createdAt: -1 }).limit(8).lean(),
+    AiUsageLogModel.aggregate([
+      {
+        $group: {
+          _id: '$status',
+          count: { $sum: 1 }
+        }
+      }
+    ])
   ]);
+
+  const specializations = (degreesDocs as any[]).reduce(
+    (sum, d) => sum + (Array.isArray(d.specializations) ? d.specializations.length : 0),
+    0
+  );
+  const aiStatusCounts: Record<string, number> = {};
+  for (const row of aiAgg as any[]) {
+    aiStatusCounts[String(row._id)] = Number(row.count) || 0;
+  }
+  const aiSuccess = aiStatusCounts.success || 0;
+  const aiErr = aiStatusCounts.error || 0;
+  const aiRateLimited = aiStatusCounts.rate_limited || 0;
+
   return res.json({
     students,
+    activeStudents,
+    suspendedStudents,
+    degrees: degreesDocs.length,
+    specializations,
     courses,
-    resources,
     pdfs,
-    pyqs
+    notes,
+    pyqs,
+    resources,
+    problems,
+    internships,
+    roadmaps,
+    aiUsage: {
+      total: aiSuccess + aiErr + aiRateLimited,
+      successful: aiSuccess,
+      failed: aiErr,
+      rateLimited: aiRateLimited
+    },
+    recentStudents: recentStudentsRaw.map((s) => sanitizePlatformUser(s)),
+    recentActivity: (recentActivityRaw as any[]).map((a) => ({ ...a, id: a.id || a._id?.toString() }))
   });
 });
 
+app.get('/api/admin/ai-monitoring', verifyAdminToken, async (_req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const [byFeatureAgg, cachedHits, avgAgg, recentEventsRaw] = await Promise.all([
+    AiUsageLogModel.aggregate([
+      {
+        $group: {
+          _id: '$feature',
+          total: { $sum: 1 },
+          success: { $sum: { $cond: [{ $eq: ['$status', 'success'] }, 1, 0] } },
+          failed: { $sum: { $cond: [{ $eq: ['$status', 'error'] }, 1, 0] } },
+          rateLimited: { $sum: { $cond: [{ $eq: ['$status', 'rate_limited'] }, 1, 0] } },
+          avgLatencyMs: { $avg: '$latencyMs' }
+        }
+      },
+      { $sort: { total: -1 } }
+    ]),
+    AiUsageLogModel.countDocuments({ cached: true }),
+    AiUsageLogModel.aggregate([{ $group: { _id: null, avgLatencyMs: { $avg: '$latencyMs' } } }]),
+    AiUsageLogModel.find().sort({ createdAt: -1 }).limit(25).lean()
+  ]);
+
+  const byFeature = (byFeatureAgg as any[]).map((f) => ({
+    feature: String(f._id),
+    total: Number(f.total) || 0,
+    success: Number(f.success) || 0,
+    failed: Number(f.failed) || 0,
+    rateLimited: Number(f.rateLimited) || 0,
+    avgLatencyMs: Math.round(Number(f.avgLatencyMs) || 0)
+  }));
+
+  return res.json({
+    totalRequests: byFeature.reduce((s, f) => s + f.total, 0),
+    successfulRequests: byFeature.reduce((s, f) => s + f.success, 0),
+    failedRequests: byFeature.reduce((s, f) => s + f.failed, 0),
+    rateLimitedRequests: byFeature.reduce((s, f) => s + f.rateLimited, 0),
+    cachedHits,
+    avgLatencyMs: Math.round(Number((avgAgg as any[])[0]?.avgLatencyMs) || 0),
+    byFeature,
+    recentEvents: (recentEventsRaw as any[]).map((e) => ({ ...e, id: e.id || e._id?.toString() }))
+  });
+});
+
+app.get('/api/admin/audit-logs', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const entityType = req.query.entityType ? String(req.query.entityType) : 'all';
+  const search = req.query.search ? String(req.query.search).trim() : '';
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(Math.max(1, Number(req.query.limit) || 20), 100);
+
+  const query: Record<string, any> = {};
+  if (entityType !== 'all') query.entityType = entityType;
+  if (search) {
+    const safeRegex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    query.$or = [{ action: safeRegex }, { targetLabel: safeRegex }, { adminEmail: safeRegex }, { details: safeRegex }];
+  }
+
+  const [logs, total] = await Promise.all([
+    AdminAuditLogModel.find(query).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    AdminAuditLogModel.countDocuments(query)
+  ]);
+
+  return res.json({
+    logs: (logs as any[]).map((l) => ({ ...l, id: l.id || l._id?.toString() })),
+    total,
+    page,
+    totalPages: Math.max(1, Math.ceil(total / limit))
+  });
+});
+
+// DEGREES & SPECIALIZATIONS ADMIN CRUD
 app.get('/api/admin/degrees', verifyAdminToken, async (_req, res) => {
   if (!(await requireDatabase(res))) return;
-  const docs = await DegreeModel.find().lean();
+  const docs = await DegreeModel.find().sort({ name: 1 }).lean();
   const degrees = docs.length > 0 ? docs.map((d: any) => ({ ...d, id: d.id || d.degreeId })) : SUPPORTED_DEGREES;
   return res.json({ degrees });
 });
 
-app.get('/api/admin/students', verifyAdminToken, async (_req, res) => {
-  await dbConnectionPromise;
-  if (mongoose.connection.readyState === 1) {
-    const students = await PlatformUserModel.find({ role: 'student' }).sort({ createdAt: -1 }).lean();
-    return res.json({ students: students.map((student) => sanitizePlatformUser(student)) });
+app.post('/api/admin/degrees', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { id, name, shortName, category, description, totalSemesters, iconName, specializations } = req.body;
+    if (!name || !shortName) {
+      return res.status(400).json({ error: 'Degree name and shortName are required.' });
+    }
+    const cleanId = normalizeDegreeId(String(id || shortName));
+    const existing = await DegreeModel.findOne({ $or: [{ id: cleanId }, { degreeId: cleanId }, { shortName: String(shortName).trim() }] }).lean();
+    if (existing) {
+      return res.status(409).json({ error: `Degree "${shortName}" (${cleanId}) already exists.` });
+    }
+
+    const specsArray = Array.isArray(specializations)
+      ? specializations
+          .filter((s: any) => s?.name && s?.shortName)
+          .map((s: any, idx: number) => ({
+            id: String(s.id || s.shortName.toLowerCase().replace(/[^a-z0-9-]+/g, '-') || `spec-${idx + 1}`),
+            name: String(s.name).trim(),
+            shortName: String(s.shortName).trim(),
+            description: String(s.description || '').trim(),
+            badge: s.badge ? String(s.badge).trim() : undefined
+          }))
+      : [];
+
+    const totalSem = Math.min(Math.max(1, Number(totalSemesters) || 6), 10);
+    const created = await DegreeModel.create({
+      id: cleanId,
+      degreeId: cleanId,
+      name: String(name).trim(),
+      shortName: String(shortName).trim(),
+      category: String(category || 'Undergraduate').trim(),
+      description: String(description || '').trim(),
+      totalSemesters: totalSem,
+      iconName: iconName || 'GraduationCap',
+      specializations: specsArray
+    });
+
+    // Ensure default semester entries exist for the new degree
+    await Promise.all(
+      Array.from({ length: totalSem }, (_, i) => i + 1).map((num) =>
+        SemesterConfigModel.updateOne(
+          { id: `sem-${cleanId}-${num}` },
+          {
+            $setOnInsert: {
+              id: `sem-${cleanId}-${num}`,
+              semesterId: `sem-${cleanId}-${num}`,
+              recordType: 'semester',
+              degreeId: cleanId,
+              number: num,
+              title: `${String(shortName).trim()} Semester ${num}`,
+              description: `Core subjects and study materials for Semester ${num}.`,
+              subjectCount: 0,
+              badge: 'Core'
+            }
+          },
+          { upsert: true }
+        )
+      )
+    );
+
+    await recordAdminAudit(req, {
+      action: 'DEGREE_CREATE',
+      entityType: 'degree',
+      entityId: cleanId,
+      targetLabel: `${shortName} — ${name}`,
+      details: `${totalSem} semesters, ${specsArray.length} specialization(s)`
+    });
+
+    return res.status(201).json({ degree: created.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to create degree.' });
   }
-  return res.json({ students: db.users.filter((user) => user.role === 'student').map((student) => sanitizePlatformUser(student)) });
+});
+
+app.put('/api/admin/degrees/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { name, shortName, category, description, totalSemesters, iconName, specializations } = req.body;
+    const updates: Record<string, any> = {};
+    if (name !== undefined) updates.name = String(name).trim();
+    if (shortName !== undefined) updates.shortName = String(shortName).trim();
+    if (category !== undefined) updates.category = String(category).trim();
+    if (description !== undefined) updates.description = String(description).trim();
+    if (iconName !== undefined) updates.iconName = String(iconName).trim();
+    if (totalSemesters !== undefined) updates.totalSemesters = Math.min(Math.max(1, Number(totalSemesters) || 6), 10);
+    if (Array.isArray(specializations)) {
+      const seenSpecIds = new Set<string>();
+      const cleanSpecs: any[] = [];
+      for (const s of specializations) {
+        if (!s?.name || !s?.shortName) continue;
+        const sid = String(s.id || s.shortName.toLowerCase().replace(/[^a-z0-9-]+/g, '-'));
+        if (seenSpecIds.has(sid)) {
+          return res.status(409).json({ error: `Duplicate specialization ID "${sid}" within degree.` });
+        }
+        seenSpecIds.add(sid);
+        cleanSpecs.push({
+          id: sid,
+          name: String(s.name).trim(),
+          shortName: String(s.shortName).trim(),
+          description: String(s.description || '').trim(),
+          badge: s.badge ? String(s.badge).trim() : undefined
+        });
+      }
+      updates.specializations = cleanSpecs;
+    }
+
+    const updated = await DegreeModel.findOneAndUpdate(
+      { $or: [{ id: req.params.id }, { degreeId: req.params.id }] },
+      { $set: updates },
+      { new: true }
+    );
+    if (!updated) return res.status(404).json({ error: 'Degree program not found.' });
+
+    await recordAdminAudit(req, {
+      action: 'DEGREE_UPDATE',
+      entityType: 'degree',
+      entityId: req.params.id,
+      targetLabel: updated.shortName || updated.name,
+      details: `Updated fields: ${Object.keys(updates).join(', ')}`
+    });
+
+    return res.json({ degree: updated.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to update degree.' });
+  }
+});
+
+app.delete('/api/admin/degrees/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const degId = normalizeDegreeId(req.params.id);
+  const [subjCount, pyqCount, studentCount] = await Promise.all([
+    SubjectModel.countDocuments({ degreeId: degId }),
+    PyqModel.countDocuments({ degreeId: degId }),
+    PlatformUserModel.countDocuments({ role: 'student', degreeId: degId })
+  ]);
+  if (subjCount > 0 || pyqCount > 0 || studentCount > 0) {
+    return res.status(409).json({
+      error: `Cannot delete degree "${degId}": ${subjCount} subject(s), ${pyqCount} PYQ(s), and ${studentCount} enrolled student(s) are linked to it.`
+    });
+  }
+
+  const deleted = await DegreeModel.findOneAndDelete({ $or: [{ id: degId }, { degreeId: degId }] });
+  if (!deleted) return res.status(404).json({ error: 'Degree program not found.' });
+  await SemesterConfigModel.deleteMany({ recordType: 'semester', degreeId: degId });
+
+  await recordAdminAudit(req, {
+    action: 'DEGREE_DELETE',
+    entityType: 'degree',
+    entityId: degId,
+    targetLabel: (deleted as any).shortName || degId
+  });
+  return res.json({ success: true });
+});
+
+// SEMESTERS ADMIN CRUD
+app.get('/api/admin/semesters', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const query: Record<string, any> = { recordType: 'semester' };
+  if (req.query.degreeId && req.query.degreeId !== 'all') {
+    query.degreeId = normalizeDegreeId(String(req.query.degreeId));
+  }
+  const docs = await SemesterConfigModel.find(query).sort({ degreeId: 1, number: 1 }).lean();
+  return res.json({ semesters: (docs as any[]).map((s) => ({ ...s, id: String(s.id || s._id) })) });
+});
+
+app.post('/api/admin/semesters', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { degreeId, number, title, description, badge, subjectCount } = req.body;
+    const semNum = Number(number);
+    if (!degreeId || !Number.isInteger(semNum) || semNum < 1 || semNum > 10 || !title) {
+      return res.status(400).json({ error: 'Valid degreeId, semester number (1-10), and title are required.' });
+    }
+    const normDeg = normalizeDegreeId(String(degreeId));
+    const dup = await SemesterConfigModel.findOne({ recordType: 'semester', degreeId: normDeg, number: semNum }).lean();
+    if (dup) {
+      return res.status(409).json({ error: `Semester ${semNum} already exists for ${normDeg.toUpperCase()}.` });
+    }
+    const created = await SemesterConfigModel.create({
+      id: `sem-${normDeg}-${semNum}`,
+      semesterId: `sem-${normDeg}-${semNum}`,
+      recordType: 'semester',
+      degreeId: normDeg,
+      number: semNum,
+      title: String(title).trim(),
+      description: String(description || '').trim(),
+      badge: String(badge || 'Core').trim(),
+      subjectCount: Number(subjectCount) || 0
+    });
+    await recordAdminAudit(req, {
+      action: 'SEMESTER_CREATE',
+      entityType: 'semester',
+      entityId: created.id,
+      targetLabel: `${normDeg.toUpperCase()} Sem ${semNum}: ${created.title}`
+    });
+    return res.status(201).json({ semester: created.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to create semester.' });
+  }
+});
+
+app.put('/api/admin/semesters/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, description, badge, subjectCount } = req.body;
+    const updates: Record<string, any> = {};
+    if (title !== undefined) updates.title = String(title).trim();
+    if (description !== undefined) updates.description = String(description).trim();
+    if (badge !== undefined) updates.badge = String(badge).trim();
+    if (subjectCount !== undefined) updates.subjectCount = Math.max(0, Number(subjectCount) || 0);
+
+    const updated = await SemesterConfigModel.findOneAndUpdate(
+      { id: req.params.id, recordType: 'semester' },
+      { $set: updates },
+      { new: true }
+    );
+    if (!updated) return res.status(404).json({ error: 'Semester configuration not found.' });
+    await recordAdminAudit(req, {
+      action: 'SEMESTER_UPDATE',
+      entityType: 'semester',
+      entityId: updated.id,
+      targetLabel: `${updated.degreeId.toUpperCase()} Sem ${updated.number}`
+    });
+    return res.json({ semester: updated.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to update semester.' });
+  }
+});
+
+app.delete('/api/admin/semesters/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const target = await SemesterConfigModel.findOne({ id: req.params.id, recordType: 'semester' }).lean() as any;
+  if (!target) return res.status(404).json({ error: 'Semester configuration not found.' });
+
+  const linkedSubjects = await SubjectModel.countDocuments({ degreeId: target.degreeId, semester: target.number });
+  if (linkedSubjects > 0) {
+    return res.status(409).json({
+      error: `Cannot delete ${target.degreeId.toUpperCase()} Semester ${target.number}: ${linkedSubjects} subject(s) are linked to it.`
+    });
+  }
+  await SemesterConfigModel.deleteOne({ id: req.params.id });
+  await recordAdminAudit(req, {
+    action: 'SEMESTER_DELETE',
+    entityType: 'semester',
+    entityId: req.params.id,
+    targetLabel: `${target.degreeId.toUpperCase()} Sem ${target.number}`
+  });
+  return res.json({ success: true });
+});
+
+// STUDENT MANAGEMENT (Search, Filter, Pagination, Suspend/Activate)
+app.get('/api/admin/students', verifyAdminToken, async (req, res) => {
+  await dbConnectionPromise;
+  const search = req.query.search ? String(req.query.search).trim() : '';
+  const degree = req.query.degree ? String(req.query.degree) : 'all';
+  const semester = req.query.semester ? Number(req.query.semester) : null;
+  const status = req.query.status ? String(req.query.status) : 'all';
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(Math.max(1, Number(req.query.limit) || 12), 100);
+
+  if (mongoose.connection.readyState === 1) {
+    const query: Record<string, any> = { role: 'student' };
+    if (degree !== 'all') query.degreeId = normalizeDegreeId(degree);
+    if (semester && !isNaN(semester)) query.semester = semester;
+    if (status === 'suspended') query.status = 'suspended';
+    if (status === 'active') query.status = { $ne: 'suspended' };
+    if (search) {
+      const safeRegex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      query.$or = [{ name: safeRegex }, { email: safeRegex }];
+    }
+
+    const [docs, total] = await Promise.all([
+      PlatformUserModel.find(query).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      PlatformUserModel.countDocuments(query)
+    ]);
+    return res.json({
+      students: docs.map((student) => sanitizePlatformUser(student)),
+      total,
+      page,
+      totalPages: Math.max(1, Math.ceil(total / limit))
+    });
+  }
+  const filtered = db.users
+    .filter((user) => user.role === 'student')
+    .map((student) => sanitizePlatformUser(student));
+  return res.json({ students: filtered, total: filtered.length, page: 1, totalPages: 1 });
+});
+
+app.patch('/api/admin/students/:id/status', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const { status } = req.body;
+  if (status !== 'active' && status !== 'suspended') {
+    return res.status(400).json({ error: 'Status must be "active" or "suspended".' });
+  }
+  const updated = await PlatformUserModel.findOneAndUpdate(
+    { id: req.params.id, role: 'student' },
+    { $set: { status } },
+    { new: true }
+  );
+  if (!updated) return res.status(404).json({ error: 'Student account not found.' });
+
+  await recordAdminAudit(req, {
+    action: status === 'suspended' ? 'STUDENT_SUSPEND' : 'STUDENT_ACTIVATE',
+    entityType: 'student',
+    entityId: updated.id,
+    targetLabel: updated.email,
+    details: `Status set to ${status}`
+  });
+  return res.json({ student: sanitizePlatformUser(updated) });
 });
 
 app.delete('/api/admin/students/:id', verifyAdminToken, async (req, res) => {
@@ -1205,6 +1766,12 @@ app.delete('/api/admin/students/:id', verifyAdminToken, async (req, res) => {
   if (mongoose.connection.readyState === 1) {
     const deleted = await PlatformUserModel.findOneAndDelete({ id: req.params.id, role: 'student' });
     if (!deleted) return res.status(404).json({ error: 'Student not found.' });
+    await recordAdminAudit(req, {
+      action: 'STUDENT_DELETE',
+      entityType: 'student',
+      entityId: req.params.id,
+      targetLabel: (deleted as any).email || req.params.id
+    });
     return res.json({ success: true });
   }
   const index = db.users.findIndex((user) => user.id === req.params.id && user.role === 'student');
@@ -1260,6 +1827,13 @@ app.post('/api/admin/resources', verifyAdminToken, async (req, res) => {
       verified: false,
       seededAt: new Date()
     });
+    await recordAdminAudit(req, {
+      action: 'RESOURCE_CREATE',
+      entityType: 'resource',
+      entityId: created.id,
+      targetLabel: created.title,
+      details: `${created.category} · ${created.subjectName}`
+    });
     return res.status(201).json({ resource: created.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to save resource.' });
@@ -1308,6 +1882,12 @@ app.put('/api/admin/resources/:id', verifyAdminToken, async (req, res) => {
       { new: true }
     );
     if (!updated) return res.status(404).json({ error: 'Resource not found.' });
+    await recordAdminAudit(req, {
+      action: 'RESOURCE_UPDATE',
+      entityType: 'resource',
+      entityId: req.params.id,
+      targetLabel: updated.title
+    });
     return res.json({ resource: updated.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to update resource.' });
@@ -1316,8 +1896,14 @@ app.put('/api/admin/resources/:id', verifyAdminToken, async (req, res) => {
 
 app.delete('/api/admin/resources/:id', verifyAdminToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
-  const result = await ResourceModel.deleteOne({ $or: [{ resourceId: req.params.id }, { id: req.params.id }] });
-  if (!result.deletedCount) return res.status(404).json({ error: 'Resource not found.' });
+  const deleted = await ResourceModel.findOneAndDelete({ $or: [{ resourceId: req.params.id }, { id: req.params.id }] });
+  if (!deleted) return res.status(404).json({ error: 'Resource not found.' });
+  await recordAdminAudit(req, {
+    action: 'RESOURCE_DELETE',
+    entityType: 'resource',
+    entityId: req.params.id,
+    targetLabel: (deleted as any).title || req.params.id
+  });
   return res.json({ success: true });
 });
 
@@ -1359,6 +1945,13 @@ app.post('/api/admin/subjects', verifyAdminToken, async (req, res) => {
       notesCount: 0,
       pyqCount: 0
     });
+    await recordAdminAudit(req, {
+      action: 'SUBJECT_CREATE',
+      entityType: 'subject',
+      entityId: created.id,
+      targetLabel: `${created.code} — ${created.name}`,
+      details: `${normDegree.toUpperCase()} Sem ${semNum}`
+    });
     return res.status(201).json({ subject: created.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to create subject.' });
@@ -1386,6 +1979,12 @@ app.put('/api/admin/subjects/:id', verifyAdminToken, async (req, res) => {
       { new: true }
     );
     if (!updated) return res.status(404).json({ error: 'Subject not found.' });
+    await recordAdminAudit(req, {
+      action: 'SUBJECT_UPDATE',
+      entityType: 'subject',
+      entityId: updated.id,
+      targetLabel: `${updated.code} — ${updated.name}`
+    });
     return res.json({ subject: updated.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to update subject.' });
@@ -1394,8 +1993,29 @@ app.put('/api/admin/subjects/:id', verifyAdminToken, async (req, res) => {
 
 app.delete('/api/admin/subjects/:id', verifyAdminToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
-  const result = await SubjectModel.deleteOne({ $or: [{ id: req.params.id }, { subjectId: req.params.id }] });
-  if (!result.deletedCount) return res.status(404).json({ error: 'Subject not found.' });
+  const subj = await SubjectModel.findOne({ $or: [{ id: req.params.id }, { subjectId: req.params.id }] }).lean() as any;
+  if (!subj) return res.status(404).json({ error: 'Subject not found.' });
+
+  const sId = String(subj.id || subj.subjectId || req.params.id);
+  const [notesCount, pdfCount, pyqCount, resourceCount] = await Promise.all([
+    NoteModel.countDocuments({ subjectId: sId }),
+    PdfNoteModel.countDocuments({ subjectId: sId }),
+    PyqModel.countDocuments({ subjectId: sId }),
+    ResourceModel.countDocuments({ subjectId: sId })
+  ]);
+  if (notesCount > 0 || pdfCount > 0 || pyqCount > 0 || resourceCount > 0) {
+    return res.status(409).json({
+      error: `Cannot delete ${subj.code}: ${notesCount + pdfCount} note(s), ${pyqCount} PYQ(s), and ${resourceCount} resource(s) are linked to this subject.`
+    });
+  }
+
+  await SubjectModel.deleteOne({ $or: [{ id: sId }, { subjectId: sId }] });
+  await recordAdminAudit(req, {
+    action: 'SUBJECT_DELETE',
+    entityType: 'subject',
+    entityId: sId,
+    targetLabel: `${subj.code} — ${subj.name}`
+  });
   return res.json({ success: true });
 });
 
@@ -1435,6 +2055,13 @@ app.post('/api/admin/notes/upload', verifyAdminToken, handlePdfUploadMiddleware(
       fileSize: formatFileSize(req.file.size),
       uploadedBy: (req as any).user.email
     });
+    await recordAdminAudit(req, {
+      action: 'NOTE_UPLOAD',
+      entityType: 'note',
+      entityId: note._id.toString(),
+      targetLabel: note.title,
+      details: `${note.degree.toUpperCase()} Sem ${note.semester} · ${note.module}`
+    });
     return res.status(201).json({ note });
   } catch (error: any) {
     if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
@@ -1448,6 +2075,12 @@ app.delete('/api/admin/notes/:id', verifyAdminToken, async (req, res) => {
   if (!note) return res.status(404).json({ error: 'PDF note not found.' });
   const filePath = safeResolveUploadPath(note.fileUrl);
   if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  await recordAdminAudit(req, {
+    action: 'NOTE_DELETE',
+    entityType: 'note',
+    entityId: req.params.id,
+    targetLabel: note.title
+  });
   return res.json({ success: true });
 });
 
@@ -1466,6 +2099,12 @@ app.put('/api/admin/notes/:id', verifyAdminToken, async (req, res) => {
 
     const note = await PdfNoteModel.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true, runValidators: true });
     if (!note) return res.status(404).json({ error: 'PDF note not found.' });
+    await recordAdminAudit(req, {
+      action: 'NOTE_UPDATE',
+      entityType: 'note',
+      entityId: req.params.id,
+      targetLabel: note.title
+    });
     return res.json({ note });
   } catch (err: any) {
     const status = err?.name === 'ValidationError' ? 400 : 500;
@@ -1565,6 +2204,13 @@ app.post('/api/admin/pyqs/upload', verifyAdminToken, handlePdfUploadMiddleware(p
       uploadedBy: (req as any).user.email,
       uploadedAt: new Date().toISOString()
     });
+    await recordAdminAudit(req, {
+      action: 'PYQ_UPLOAD',
+      entityType: 'pyq',
+      entityId: created.id,
+      targetLabel: created.title,
+      details: `${created.examYear} ${created.examType} · ${created.subjectCode}`
+    });
     return res.status(201).json({ pyq: created.toJSON() });
   } catch (err: any) {
     if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
@@ -1610,6 +2256,12 @@ app.put('/api/admin/pyqs/:id', verifyAdminToken, async (req, res) => {
       { new: true, runValidators: true }
     );
     if (!updated) return res.status(404).json({ error: 'PYQ record not found.' });
+    await recordAdminAudit(req, {
+      action: 'PYQ_UPDATE',
+      entityType: 'pyq',
+      entityId: updated.id,
+      targetLabel: updated.title
+    });
     return res.json({ pyq: updated.toJSON() });
   } catch (err: any) {
     const status = err?.name === 'ValidationError' ? 400 : 500;
@@ -1625,6 +2277,12 @@ app.delete('/api/admin/pyqs/:id', verifyAdminToken, async (req, res) => {
   if (!pyq) return res.status(404).json({ error: 'PYQ record not found.' });
   const filePath = safeResolveUploadPath(pyq.fileUrl);
   if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  await recordAdminAudit(req, {
+    action: 'PYQ_DELETE',
+    entityType: 'pyq',
+    entityId: req.params.id,
+    targetLabel: pyq.title
+  });
   return res.json({ success: true });
 });
 
@@ -1925,13 +2583,127 @@ app.delete('/api/todos/:id', authenticateToken, async (req, res) => {
 // ==========================================
 // 6. CAREER ROADMAPS, PROGRESS, STUDY PLANS & RESOURCES
 // ==========================================
-app.get('/api/roadmaps', (req, res) => {
+app.get('/api/roadmaps', async (req, res) => {
+  await dbConnectionPromise;
   const degreeId = req.query.degree ? normalizeDegreeId(req.query.degree as string) : null;
-  let list = [...ALL_CAREER_ROADMAPS];
+  let list: any[] = [];
+  if (mongoose.connection.readyState === 1) {
+    const docs = await CareerRoadmapModel.find().lean();
+    list = docs.map((r: any) => ({ ...r, id: String(r.id || r._id) }));
+  }
+  if (list.length === 0) {
+    list = [...ALL_CAREER_ROADMAPS];
+  }
   if (degreeId) {
     list = list.filter((r) => !r.degreeId || r.degreeId === degreeId);
   }
   return res.json({ roadmaps: list });
+});
+
+// ADMIN ROADMAPS CRUD
+app.get('/api/admin/roadmaps', verifyAdminToken, async (_req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const docs = await CareerRoadmapModel.find().sort({ degreeId: 1, title: 1 }).lean();
+  return res.json({ roadmaps: (docs as any[]).map((r) => ({ ...r, id: String(r.id || r._id) })) });
+});
+
+app.post('/api/admin/roadmaps', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, role, icon, summary, degreeId, estimatedMonths, salaryRange, demandLevel, keySkills, milestones } = req.body;
+    if (!title || !role || !summary) {
+      return res.status(400).json({ error: 'Roadmap title, target role, and summary are required.' });
+    }
+    const cleanTitle = String(title).trim();
+    const dup = await CareerRoadmapModel.findOne({ title: cleanTitle }).lean();
+    if (dup) {
+      return res.status(409).json({ error: `A career roadmap titled "${cleanTitle}" already exists.` });
+    }
+    const created = await CareerRoadmapModel.create({
+      id: `rm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      title: cleanTitle,
+      role: String(role).trim(),
+      icon: icon || 'Compass',
+      summary: String(summary).trim(),
+      degreeId: degreeId && degreeId !== 'all' ? normalizeDegreeId(String(degreeId)) : undefined,
+      estimatedMonths: Math.max(1, Number(estimatedMonths) || 6),
+      salaryRange: String(salaryRange || '₹6 - ₹18 LPA').trim(),
+      demandLevel: demandLevel === 'Very High' || demandLevel === 'Explosive' ? demandLevel : 'High',
+      keySkills: Array.isArray(keySkills) ? keySkills : String(keySkills || '').split(',').map((s) => s.trim()).filter(Boolean),
+      milestones: Array.isArray(milestones)
+        ? milestones.map((m: any, idx: number) => ({
+            id: String(m.id || `m-${Date.now()}-${idx + 1}`),
+            title: String(m.title || `Milestone ${idx + 1}`).trim(),
+            description: String(m.description || '').trim(),
+            resources: Array.isArray(m.resources) ? m.resources : []
+          }))
+        : []
+    });
+    await recordAdminAudit(req, {
+      action: 'ROADMAP_CREATE',
+      entityType: 'roadmap',
+      entityId: created.id,
+      targetLabel: created.title
+    });
+    return res.status(201).json({ roadmap: created.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to create roadmap.' });
+  }
+});
+
+app.put('/api/admin/roadmaps/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, role, summary, degreeId, estimatedMonths, salaryRange, demandLevel, keySkills, milestones } = req.body;
+    const updates: Record<string, any> = {};
+    if (title !== undefined) updates.title = String(title).trim();
+    if (role !== undefined) updates.role = String(role).trim();
+    if (summary !== undefined) updates.summary = String(summary).trim();
+    if (degreeId !== undefined) updates.degreeId = degreeId === 'all' ? undefined : normalizeDegreeId(String(degreeId));
+    if (estimatedMonths !== undefined) updates.estimatedMonths = Math.max(1, Number(estimatedMonths) || 6);
+    if (salaryRange !== undefined) updates.salaryRange = String(salaryRange).trim();
+    if (demandLevel !== undefined) updates.demandLevel = demandLevel;
+    if (keySkills !== undefined) {
+      updates.keySkills = Array.isArray(keySkills) ? keySkills : String(keySkills).split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (Array.isArray(milestones)) {
+      updates.milestones = milestones.map((m: any, idx: number) => ({
+        id: String(m.id || `m-${Date.now()}-${idx + 1}`),
+        title: String(m.title || `Milestone ${idx + 1}`).trim(),
+        description: String(m.description || '').trim(),
+        resources: Array.isArray(m.resources) ? m.resources : []
+      }));
+    }
+
+    const updated = await CareerRoadmapModel.findOneAndUpdate(
+      { id: req.params.id },
+      { $set: updates },
+      { new: true }
+    );
+    if (!updated) return res.status(404).json({ error: 'Career roadmap not found.' });
+    await recordAdminAudit(req, {
+      action: 'ROADMAP_UPDATE',
+      entityType: 'roadmap',
+      entityId: updated.id,
+      targetLabel: updated.title
+    });
+    return res.json({ roadmap: updated.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to update roadmap.' });
+  }
+});
+
+app.delete('/api/admin/roadmaps/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const deleted = await CareerRoadmapModel.findOneAndDelete({ id: req.params.id });
+  if (!deleted) return res.status(404).json({ error: 'Career roadmap not found.' });
+  await recordAdminAudit(req, {
+    action: 'ROADMAP_DELETE',
+    entityType: 'roadmap',
+    entityId: req.params.id,
+    targetLabel: (deleted as any).title || req.params.id
+  });
+  return res.json({ success: true });
 });
 
 app.get('/api/roadmaps/progress', authenticateToken, async (req, res) => {
@@ -2108,6 +2880,13 @@ app.post('/api/resources', verifyAdminToken, async (req, res) => {
       verified: false
     });
 
+    await recordAdminAudit(req, {
+      action: 'RESOURCE_CREATE',
+      entityType: 'resource',
+      entityId: created.id,
+      targetLabel: created.title,
+      details: `${created.category} · ${created.subjectName}`
+    });
     return res.status(201).json({ resource: created.toJSON() });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to create resource.' });
@@ -3057,6 +3836,202 @@ app.post('/api/coding/problems', verifyAdminToken, async (req, res) => {
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to create problem.' });
   }
+});
+
+// ADMIN CODING PROBLEMS CRUD
+app.get('/api/admin/problems', verifyAdminToken, async (_req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const docs = await ProblemModel.find().sort({ createdAt: -1, id: 1 }).lean();
+  return res.json({ problems: (docs as any[]).map((p) => ({ ...p, id: String(p.id || p._id) })) });
+});
+
+app.post('/api/admin/problems', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, difficulty, category, degreeTrack, description, sampleInput, sampleOutput, constraints, hints, tags } = req.body;
+    if (!title || !description || !sampleInput || !sampleOutput) {
+      return res.status(400).json({ error: 'Title, description, sampleInput, and sampleOutput are required.' });
+    }
+    const slug = String(title).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const dup = await ProblemModel.findOne({ slug }).lean();
+    if (dup) return res.status(409).json({ error: 'A coding problem with this title/slug already exists.' });
+
+    const created = await ProblemModel.create({
+      id: `prob-${Date.now()}`,
+      title: String(title).trim(),
+      slug,
+      difficulty: difficulty === 'Easy' || difficulty === 'Hard' ? difficulty : 'Medium',
+      category: String(category || 'Algorithms').trim(),
+      degreeTrack: degreeTrack === 'btech' || degreeTrack === 'bca' ? degreeTrack : 'all',
+      description: String(description).trim(),
+      sampleInput: String(sampleInput),
+      sampleOutput: String(sampleOutput),
+      constraints: Array.isArray(constraints) ? constraints : String(constraints || '').split('\n').map((s) => s.trim()).filter(Boolean),
+      hints: Array.isArray(hints) ? hints : String(hints || '').split('\n').map((s) => s.trim()).filter(Boolean),
+      starterCode: {
+        python: '# Write your solution here\n',
+        javascript: '// Write your solution here\n',
+        cpp: '// Write your solution here\n',
+        c: '// Write your solution here\n',
+        java: '// Write your solution here\n'
+      },
+      testCases: [{ id: `tc-${Date.now()}`, input: String(sampleInput), expectedOutput: String(sampleOutput) }],
+      tags: Array.isArray(tags) ? tags : String(tags || '').split(',').map((s) => s.trim()).filter(Boolean)
+    });
+    await recordAdminAudit(req, {
+      action: 'PROBLEM_CREATE',
+      entityType: 'problem',
+      entityId: created.id,
+      targetLabel: created.title,
+      details: `${created.difficulty} · ${created.category}`
+    });
+    return res.status(201).json({ problem: created.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to create problem.' });
+  }
+});
+
+app.put('/api/admin/problems/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, difficulty, category, degreeTrack, description, sampleInput, sampleOutput, tags } = req.body;
+    const updates: Record<string, any> = {};
+    if (title !== undefined) updates.title = String(title).trim();
+    if (difficulty === 'Easy' || difficulty === 'Medium' || difficulty === 'Hard') updates.difficulty = difficulty;
+    if (category !== undefined) updates.category = String(category).trim();
+    if (degreeTrack === 'all' || degreeTrack === 'btech' || degreeTrack === 'bca') updates.degreeTrack = degreeTrack;
+    if (description !== undefined) updates.description = String(description).trim();
+    if (sampleInput !== undefined) updates.sampleInput = String(sampleInput);
+    if (sampleOutput !== undefined) updates.sampleOutput = String(sampleOutput);
+    if (tags !== undefined) {
+      updates.tags = Array.isArray(tags) ? tags : String(tags).split(',').map((s) => s.trim()).filter(Boolean);
+    }
+
+    const updated = await ProblemModel.findOneAndUpdate({ id: req.params.id }, { $set: updates }, { new: true });
+    if (!updated) return res.status(404).json({ error: 'Coding problem not found.' });
+    await recordAdminAudit(req, {
+      action: 'PROBLEM_UPDATE',
+      entityType: 'problem',
+      entityId: updated.id,
+      targetLabel: updated.title
+    });
+    return res.json({ problem: updated.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to update coding problem.' });
+  }
+});
+
+app.delete('/api/admin/problems/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const deleted = await ProblemModel.findOneAndDelete({ id: req.params.id });
+  if (!deleted) return res.status(404).json({ error: 'Coding problem not found.' });
+  await recordAdminAudit(req, {
+    action: 'PROBLEM_DELETE',
+    entityType: 'problem',
+    entityId: req.params.id,
+    targetLabel: (deleted as any).title || req.params.id
+  });
+  return res.json({ success: true });
+});
+
+// ADMIN INTERNSHIPS CRUD
+app.get('/api/admin/internships', verifyAdminToken, async (_req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const docs = await InternshipOpportunityModel.find().sort({ createdAt: -1, company: 1 }).lean();
+  return res.json({ internships: (docs as any[]).map((i) => ({ ...i, id: String(i.id || i._id) })) });
+});
+
+app.post('/api/admin/internships', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, company, degreeCategory, location, type, stipend, duration, deadline, applyUrl, sourcePlatform, description, tags } = req.body;
+    if (!title || !company || !applyUrl || !description) {
+      return res.status(400).json({ error: 'Title, company, applyUrl, and description are required.' });
+    }
+    if (!isValidHttpUrl(String(applyUrl))) {
+      return res.status(400).json({ error: 'Please provide a valid http:// or https:// application URL.' });
+    }
+    const validPlatforms = ['AICTE', 'Internshala', 'LinkedIn', 'Lawctopus', 'AngelList', 'Direct Portal'];
+    const platform = validPlatforms.includes(sourcePlatform) ? sourcePlatform : 'Direct Portal';
+    const created = await InternshipOpportunityModel.create({
+      id: `int-${Date.now()}`,
+      title: String(title).trim(),
+      company: String(company).trim(),
+      degreeCategory: degreeCategory || 'all',
+      location: String(location || 'Remote / Hybrid').trim(),
+      type: String(type || 'Remote').trim(),
+      stipend: String(stipend || 'Disclosed on portal').trim(),
+      duration: String(duration || '3 Months').trim(),
+      deadline: String(deadline || 'Open').trim(),
+      applyUrl: String(applyUrl).trim(),
+      sourcePlatform: platform,
+      tags: Array.isArray(tags) ? tags : String(tags || '').split(',').map((s) => s.trim()).filter(Boolean),
+      description: String(description).trim(),
+      requirements: [],
+      perks: []
+    });
+    await recordAdminAudit(req, {
+      action: 'INTERNSHIP_CREATE',
+      entityType: 'internship',
+      entityId: created.id,
+      targetLabel: `${created.company} — ${created.title}`
+    });
+    return res.status(201).json({ internship: created.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to create internship opportunity.' });
+  }
+});
+
+app.put('/api/admin/internships/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { title, company, degreeCategory, location, type, stipend, duration, deadline, applyUrl, sourcePlatform, description, tags } = req.body;
+    const updates: Record<string, any> = {};
+    if (title !== undefined) updates.title = String(title).trim();
+    if (company !== undefined) updates.company = String(company).trim();
+    if (degreeCategory !== undefined) updates.degreeCategory = degreeCategory;
+    if (location !== undefined) updates.location = String(location).trim();
+    if (type !== undefined) updates.type = String(type).trim();
+    if (stipend !== undefined) updates.stipend = String(stipend).trim();
+    if (duration !== undefined) updates.duration = String(duration).trim();
+    if (deadline !== undefined) updates.deadline = String(deadline).trim();
+    if (applyUrl !== undefined) {
+      if (!isValidHttpUrl(String(applyUrl))) {
+        return res.status(400).json({ error: 'Please provide a valid http:// or https:// application URL.' });
+      }
+      updates.applyUrl = String(applyUrl).trim();
+    }
+    if (sourcePlatform !== undefined) updates.sourcePlatform = sourcePlatform;
+    if (description !== undefined) updates.description = String(description).trim();
+    if (tags !== undefined) {
+      updates.tags = Array.isArray(tags) ? tags : String(tags).split(',').map((s) => s.trim()).filter(Boolean);
+    }
+
+    const updated = await InternshipOpportunityModel.findOneAndUpdate({ id: req.params.id }, { $set: updates }, { new: true });
+    if (!updated) return res.status(404).json({ error: 'Internship opportunity not found.' });
+    await recordAdminAudit(req, {
+      action: 'INTERNSHIP_UPDATE',
+      entityType: 'internship',
+      entityId: updated.id,
+      targetLabel: `${updated.company} — ${updated.title}`
+    });
+    return res.json({ internship: updated.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to update internship.' });
+  }
+});
+
+app.delete('/api/admin/internships/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  const deleted = await InternshipOpportunityModel.findOneAndDelete({ id: req.params.id });
+  if (!deleted) return res.status(404).json({ error: 'Internship opportunity not found.' });
+  await recordAdminAudit(req, {
+    action: 'INTERNSHIP_DELETE',
+    entityType: 'internship',
+    entityId: req.params.id,
+    targetLabel: `${(deleted as any).company || ''} — ${(deleted as any).title || req.params.id}`
+  });
+  return res.json({ success: true });
 });
 
 // ===================================================================

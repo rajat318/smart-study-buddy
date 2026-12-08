@@ -18,6 +18,7 @@ import { SUPPORTED_DEGREES } from '../data/curriculumData';
 interface DegreeSelectorModalProps {
   isOpen: boolean;
   onClose: () => void;
+  degrees?: Degree[];
   selectedDegree: Degree;
   selectedSpecialization?: Specialization;
   selectedSemester: number;
@@ -27,19 +28,21 @@ interface DegreeSelectorModalProps {
 export const DegreeSelectorModal: React.FC<DegreeSelectorModalProps> = ({
   isOpen,
   onClose,
+  degrees,
   selectedDegree,
   selectedSpecialization,
   selectedSemester,
   onApply
 }) => {
+  const degreesList = degrees && degrees.length > 0 ? degrees : SUPPORTED_DEGREES;
   const [tempDegreeId, setTempDegreeId] = useState<DegreeId>(selectedDegree.id);
-  const currentDegree = SUPPORTED_DEGREES.find((d) => d.id === tempDegreeId) || SUPPORTED_DEGREES[0];
+  const currentDegree = degreesList.find((d) => d.id === tempDegreeId) || degreesList[0];
 
   const defaultSpec = currentDegree.specializations[0];
   const [tempSpecId, setTempSpecId] = useState<string>(
     selectedSpecialization && currentDegree.specializations.some((s) => s.id === selectedSpecialization.id)
       ? selectedSpecialization.id
-      : defaultSpec.id
+      : defaultSpec?.id || 'general'
   );
 
   const [tempSemester, setTempSemester] = useState<number>(selectedSemester);
@@ -50,7 +53,7 @@ export const DegreeSelectorModal: React.FC<DegreeSelectorModalProps> = ({
     const matchedSpec =
       selectedSpecialization && selectedDegree.specializations.some((s) => s.id === selectedSpecialization.id)
         ? selectedSpecialization.id
-        : selectedDegree.specializations[0].id;
+        : selectedDegree.specializations[0]?.id || 'general';
     setTempSpecId(matchedSpec);
     setTempSemester(Math.min(Math.max(1, selectedSemester), selectedDegree.totalSemesters));
   }, [isOpen, selectedDegree, selectedSpecialization, selectedSemester]);
@@ -59,16 +62,22 @@ export const DegreeSelectorModal: React.FC<DegreeSelectorModalProps> = ({
 
   const handleDegreeChange = (degreeId: DegreeId) => {
     setTempDegreeId(degreeId);
-    const targetDegree = SUPPORTED_DEGREES.find((d) => d.id === degreeId) || SUPPORTED_DEGREES[0];
-    setTempSpecId(targetDegree.specializations[0].id);
+    const targetDegree = degreesList.find((d) => d.id === degreeId) || degreesList[0];
+    setTempSpecId(targetDegree.specializations[0]?.id || 'general');
     if (tempSemester > targetDegree.totalSemesters) {
       setTempSemester(targetDegree.totalSemesters);
     }
   };
 
   const handleConfirm = () => {
-    const deg = SUPPORTED_DEGREES.find((d) => d.id === tempDegreeId) || SUPPORTED_DEGREES[0];
-    const spec = deg.specializations.find((s) => s.id === tempSpecId) || deg.specializations[0];
+    const deg = degreesList.find((d) => d.id === tempDegreeId) || degreesList[0];
+    const spec = deg.specializations.find((s) => s.id === tempSpecId) ||
+      deg.specializations[0] || {
+        id: 'general',
+        name: 'General',
+        shortName: 'General',
+        description: `${deg.name} Core Curriculum`
+      };
     onApply(deg, spec, tempSemester);
     onClose();
   };
@@ -129,7 +138,7 @@ export const DegreeSelectorModal: React.FC<DegreeSelectorModalProps> = ({
               <span>Choose Degree Program</span>
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {SUPPORTED_DEGREES.map((deg) => {
+              {degreesList.map((deg) => {
                 const isSelected = tempDegreeId === deg.id;
                 return (
                   <button

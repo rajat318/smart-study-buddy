@@ -25,6 +25,31 @@ export interface GeminiClientLike {
   };
 }
 
+export interface AiUsageEvent {
+  feature: string;
+  status: 'success' | 'error' | 'rate_limited';
+  statusCode: number;
+  latencyMs: number;
+  cached: boolean;
+  errorCode?: string;
+}
+
+type AiUsageRecorder = (event: AiUsageEvent) => void | Promise<void>;
+let aiUsageRecorder: AiUsageRecorder | null = null;
+
+export const setAiUsageRecorder = (recorder: AiUsageRecorder | null) => {
+  aiUsageRecorder = recorder;
+};
+
+const emitUsageEvent = (event: AiUsageEvent) => {
+  if (!aiUsageRecorder) return;
+  try {
+    void aiUsageRecorder(event);
+  } catch {
+    // Non-blocking telemetry
+  }
+};
+
 let customClientFactory: (() => GeminiClientLike) | null = null;
 
 export const setGeminiClientFactory = (factory: (() => GeminiClientLike) | null) => {
@@ -234,6 +259,7 @@ export interface StructuredGenerationOptions<T> {
   cacheKey?: string;
   cacheTtlMs?: number;
   dedupeKey?: string;
+  feature?: string;
 }
 
 export const generateStructuredContent = async <T = any>(
@@ -246,12 +272,22 @@ export const generateStructuredContent = async <T = any>(
     validator,
     cacheKey,
     cacheTtlMs = 0,
-    dedupeKey
+    dedupeKey,
+    feature
   } = options;
+  const featureName = feature || (cacheKey || dedupeKey || 'structured-ai').split(':')[0];
+  const startedAt = Date.now();
 
   if (cacheKey && cacheTtlMs > 0) {
     const cached = responseCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
+      emitUsageEvent({
+        feature: featureName,
+        status: 'success',
+        statusCode: 200,
+        latencyMs: Date.now() - startedAt,
+        cached: true
+      });
       return cached.value as T;
     }
     responseCache.delete(cacheKey);
@@ -296,7 +332,27 @@ export const generateStructuredContent = async <T = any>(
   }
 
   try {
-    return await work;
+    const out = await work;
+    emitUsageEvent({
+      feature: featureName,
+      status: 'success',
+      statusCode: 200,
+      latencyMs: Date.now() - startedAt,
+      cached: false
+    });
+    return out;
+  } catch (err: any) {
+    const code = err instanceof AiServiceError ? err.code : 'AI_ERROR';
+    const statusCode = err instanceof AiServiceError ? err.statusCode : (extractHttpStatus(err) || 500);
+    emitUsageEvent({
+      feature: featureName,
+      status: statusCode === 429 ? 'rate_limited' : 'error',
+      statusCode,
+      latencyMs: Date.now() - startedAt,
+      cached: false,
+      errorCode: code
+    });
+    throw err;
   } finally {
     if (activeFlightKey) {
       inflightRequests.delete(activeFlightKey);
@@ -353,8 +409,28 @@ export const sendTutorTurn = async (params: {
   })();
 
   if (dedupeKey) inflightRequests.set(dedupeKey, work);
+  const startedAt = Date.now();
   try {
-    return await work;
+    const reply = await work;
+    emitUsageEvent({
+      feature: 'chat-tutor',
+      status: 'success',
+      statusCode: 200,
+      latencyMs: Date.now() - startedAt,
+      cached: false
+    });
+    return reply;
+  } catch (err: any) {
+    const statusCode = err instanceof AiServiceError ? err.statusCode : (extractHttpStatus(err) || 500);
+    emitUsageEvent({
+      feature: 'chat-tutor',
+      status: statusCode === 429 ? 'rate_limited' : 'error',
+      statusCode,
+      latencyMs: Date.now() - startedAt,
+      cached: false,
+      errorCode: err instanceof AiServiceError ? err.code : 'AI_ERROR'
+    });
+    throw err;
   } finally {
     if (dedupeKey) inflightRequests.delete(dedupeKey);
   }
@@ -382,6 +458,14 @@ export const createAiRateLimiter = (options: RateLimitOptions = {}) => {
       const oldest = recent[0];
       const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
       res.setHeader('Retry-After', String(retryAfterSec));
+      emitUsageEvent({
+        feature: req.path.replace(/^\/api\/(?:ai|code|career)\//, '') || 'ai-endpoint',
+        status: 'rate_limited',
+        statusCode: 429,
+        latencyMs: 0,
+        cached: false,
+        errorCode: 'RATE_LIMITED'
+      });
       return res.status(429).json({
         error: `Too many AI requests. Please wait ${retryAfterSec} seconds before retrying.`,
         code: 'RATE_LIMITED',

@@ -1,5 +1,5 @@
 export type UserRole = 'student' | 'admin';
-export type DegreeId = 'btech' | 'bca' | 'law' | 'multimedia';
+export type DegreeId = 'btech' | 'bca' | 'law' | 'multimedia' | (string & {});
 
 export interface Specialization {
   id: string; // e.g. 'aiml', 'core-cse', 'ai-robotics', 'mech-core', 'bca-honours', 'ba-llb', 'bba-llb', 'llb-core', 'anim-vfx', 'game-design', 'ui-ux'
@@ -33,6 +33,7 @@ export interface User {
   college?: string;
   targetCareer?: string;
   streakDays?: number;
+  status?: 'active' | 'suspended';
   token?: string;
   createdAt: string;
 }
@@ -483,5 +484,56 @@ export interface CodeSubmission {
   executionTimeMs: number;
   memoryKb: number;
   createdAt: string;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  adminId: string;
+  adminEmail: string;
+  action: string;
+  entityType:
+    | 'auth'
+    | 'degree'
+    | 'specialization'
+    | 'semester'
+    | 'subject'
+    | 'note'
+    | 'pyq'
+    | 'resource'
+    | 'problem'
+    | 'internship'
+    | 'roadmap'
+    | 'student';
+  entityId: string;
+  targetLabel: string;
+  details?: string;
+  createdAt: string;
+}
+
+export interface AiUsageSummary {
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  rateLimitedRequests: number;
+  cachedHits: number;
+  avgLatencyMs: number;
+  byFeature: {
+    feature: string;
+    total: number;
+    success: number;
+    failed: number;
+    rateLimited: number;
+    avgLatencyMs: number;
+  }[];
+  recentEvents: {
+    id: string;
+    feature: string;
+    status: 'success' | 'error' | 'rate_limited';
+    statusCode: number;
+    latencyMs: number;
+    cached: boolean;
+    errorCode?: string;
+    createdAt: string;
+  }[];
 }
 

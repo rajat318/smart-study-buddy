@@ -100,6 +100,7 @@ export default function App({ adminOnly = false }: AppProps) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   // Datasets from API Backend (initialized with master catalog)
+  const [availableDegrees, setAvailableDegrees] = useState<Degree[]>(SUPPORTED_DEGREES);
   const [semesters, setSemesters] = useState<Semester[]>(
     DEGREE_SEMESTERS[initialAcademic.degree.id] || DEGREE_SEMESTERS['btech']
   );
@@ -167,6 +168,15 @@ export default function App({ adminOnly = false }: AppProps) {
     const curSemesters = DEGREE_SEMESTERS[selectedDegree.id] || DEGREE_SEMESTERS['btech'];
     setSemesters(curSemesters);
 
+    fetch('/api/curriculum/degrees')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.degrees && Array.isArray(data.degrees) && data.degrees.length > 0) {
+          setAvailableDegrees(data.degrees);
+        }
+      })
+      .catch(() => {});
+
     setNotesLoading(true);
     setNotesError('');
     fetch(`/api/curriculum/subjects?degree=${selectedDegree.id}&specialization=${selectedSpecialization?.id || 'all'}`)
@@ -175,6 +185,9 @@ export default function App({ adminOnly = false }: AppProps) {
         if (!res.ok) throw new Error(data.error || 'Failed to load curriculum & notes.');
         if (data.subjects) setSubjects(data.subjects);
         if (data.notes) setNotes(data.notes);
+        if (Array.isArray(data.semesters) && data.semesters.length > 0) {
+          setSemesters(data.semesters);
+        }
       })
       .catch((err: any) => {
         setNotesError(err.message || 'Unable to sync study notes.');
@@ -197,9 +210,20 @@ export default function App({ adminOnly = false }: AppProps) {
       })
       .finally(() => setPyqsLoading(false));
 
-    // Update career roadmaps matching degree
-    const matchedRoadmaps = ALL_CAREER_ROADMAPS.filter((r) => !r.degreeId || r.degreeId === selectedDegree.id);
-    setRoadmaps(matchedRoadmaps.length > 0 ? matchedRoadmaps : ALL_CAREER_ROADMAPS);
+    // Fetch MongoDB-backed career roadmaps matching degree (fallback to static catalog)
+    const fallbackRoadmaps = ALL_CAREER_ROADMAPS.filter((r) => !r.degreeId || r.degreeId === selectedDegree.id);
+    fetch(`/api/roadmaps?degree=${selectedDegree.id}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.roadmaps) && data.roadmaps.length > 0) {
+          setRoadmaps(data.roadmaps);
+        } else {
+          setRoadmaps(fallbackRoadmaps.length > 0 ? fallbackRoadmaps : ALL_CAREER_ROADMAPS);
+        }
+      })
+      .catch(() => {
+        setRoadmaps(fallbackRoadmaps.length > 0 ? fallbackRoadmaps : ALL_CAREER_ROADMAPS);
+      });
   };
 
   // Fetch and sync curriculum, notes, and PYQs when Degree or Branch changes
@@ -713,6 +737,7 @@ export default function App({ adminOnly = false }: AppProps) {
       <DegreeSelectorModal
         isOpen={isDegreeSelectorOpen}
         onClose={() => setIsDegreeSelectorOpen(false)}
+        degrees={availableDegrees}
         selectedDegree={selectedDegree}
         selectedSpecialization={selectedSpecialization}
         selectedSemester={activeSemester}

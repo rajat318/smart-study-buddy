@@ -36,6 +36,11 @@ A multi-degree academic preparation, study productivity, and AI-assisted learnin
 - User-isolated MongoDB persistence for Study To-Do Tracker (`todos`), Career Roadmap progress (`roadmapprogresses`), Coding Problem submission history (`codesubmissions`), and Internship Kanban applications (`userapplications`).
 - Built-in Pomodoro focus timer.
 
+### Admin Portal & Governance (`/admin`)
+- **Real-Time Analytics Overview:** Live MongoDB counts across students (active/suspended), degrees, specializations, subjects, PDF notes, PYQs, resources, coding problems, internships, career roadmaps, and AI telemetry.
+- **Academic & Content Management:** Centralized CRUD with search/filter, duplicate prevention (`409`), and linked-content deletion guards (`409`) across degrees, specializations, semesters (`semesterconfigs`), subjects, career roadmaps (`roadmaps`), coding problems (`problems`), and internships (`internshipopportunities`).
+- **Student Directory & Governance:** Paginated student search/filtering, one-click Activate/Suspend status enforcement (blocking suspended login & API calls with `403`), persistent Admin Audit Logs (`adminauditlogs`), and AI Operational Monitoring (`aiusagelogs`).
+
 ---
 
 ## Local Installation
@@ -92,3 +97,4 @@ Configure these variables in `.env.local` (never commit secret values):
 - **Phase 5 (MongoDB Persistence):** Completed — unified canonical Mongoose collections with user ownership isolation.
 - **Phase 6 (Notes, PYQs & Learning Resources):** Completed — Admin PDF/PYQ uploads, student viewers/filters, resource validation.
 - **Phase 7 (Gemini AI Integration & Optimization):** Implemented — centralized rate-limiting, timeouts, retry/backoff, prompt-injection boundary guards, structured validation, and PDF summarization. TypeScript checks (`npm run lint`) and production bundling (`npm run build`) pass.
+- **Phase 8 (Admin Panel & Centralized Management):** Completed — live MongoDB analytics dashboard, academic/roadmap/content CRUD with duplicate & linked-deletion guards, student suspend/activate enforcement, persistent audit logs, AI operational monitoring, and live student dashboard synchronization.

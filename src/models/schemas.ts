@@ -12,7 +12,9 @@ import {
   QuizResult as QuizResultType,
   StudyPlan as StudyPlanType,
   CodeSubmission as CodeSubmissionType,
-  PyqPaper as PyqPaperType
+  PyqPaper as PyqPaperType,
+  CareerRoadmap as CareerRoadmapType,
+  Semester as SemesterType
 } from '../types';
 
 const normalizeJson = {
@@ -154,6 +156,7 @@ export interface IPlatformUserDocument extends Document {
   college?: string;
   targetCareer?: string;
   streakDays?: number;
+  status?: 'active' | 'suspended';
   createdAt?: Date;
 }
 
@@ -174,7 +177,8 @@ export const PlatformUserModel: Model<IPlatformUserDocument> =
         bcaSemester: { type: Number, default: 1, min: 1, max: 10 },
         college: { type: String, default: 'Institute of Engineering & Technology' },
         targetCareer: { type: String, default: 'Software & AI Engineer' },
-        streakDays: { type: Number, default: 1 }
+        streakDays: { type: Number, default: 1 },
+        status: { type: String, enum: ['active', 'suspended'], default: 'active', index: true }
       },
       {
         collection: 'platformusers',
@@ -580,5 +584,125 @@ export const CodeSubmissionModel: Model<ICodeSubmissionDocument> =
 export const InternshipOpportunityModel: Model<IInternshipDocument> =
   mongoose.models.InternshipOpportunity || mongoose.model<IInternshipDocument>('InternshipOpportunity', InternshipOpportunitySchema);
 
+export interface ISemesterConfigDocument extends Document {
+  id: string;
+  semesterId?: string;
+  recordType: 'semester';
+  degreeId: string;
+  number: number;
+  title: string;
+  description: string;
+  subjectCount: number;
+  badge: string;
+}
+
+export const SemesterConfigSchema = new Schema<ISemesterConfigDocument>(
+  {
+    id: { type: String, required: true, index: true },
+    semesterId: { type: String, index: true, sparse: true },
+    recordType: { type: String, default: 'semester', index: true },
+    degreeId: { type: String, required: true, index: true },
+    number: { type: Number, required: true, min: 1, max: 10 },
+    title: { type: String, required: true, trim: true },
+    description: { type: String, default: '' },
+    subjectCount: { type: Number, default: 0 },
+    badge: { type: String, default: 'Core' }
+  },
+  { collection: 'semesterconfigs', timestamps: true, toJSON: normalizeJson }
+);
+
+export interface ICareerRoadmapDocument extends Omit<CareerRoadmapType, 'id'>, Document {
+  id: string;
+}
+
+export const CareerRoadmapSchema = new Schema<ICareerRoadmapDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    title: { type: String, required: true, trim: true },
+    role: { type: String, required: true, trim: true },
+    icon: { type: String, default: 'Compass' },
+    summary: { type: String, required: true },
+    degreeId: { type: String, index: true },
+    estimatedMonths: { type: Number, default: 6 },
+    salaryRange: { type: String, default: '₹6 - ₹18 LPA' },
+    demandLevel: { type: String, enum: ['High', 'Very High', 'Explosive'], default: 'High' },
+    keySkills: [{ type: String }],
+    milestones: [
+      {
+        id: { type: String, required: true },
+        title: { type: String, required: true },
+        description: { type: String, default: '' },
+        resources: [{ type: String }],
+        completed: { type: Boolean, default: false }
+      }
+    ]
+  },
+  { collection: 'roadmaps', timestamps: true, toJSON: normalizeJson }
+);
+
+export interface IAdminAuditLogDocument extends Document {
+  id: string;
+  adminId: string;
+  adminEmail: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  targetLabel: string;
+  details?: string;
+  createdAt: string;
+}
+
+export const AdminAuditLogSchema = new Schema<IAdminAuditLogDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    adminId: { type: String, required: true, index: true },
+    adminEmail: { type: String, required: true },
+    action: { type: String, required: true, index: true },
+    entityType: { type: String, required: true, index: true },
+    entityId: { type: String, required: true },
+    targetLabel: { type: String, required: true },
+    details: { type: String, default: '' },
+    createdAt: { type: String, required: true, index: true }
+  },
+  { collection: 'adminauditlogs', timestamps: true, toJSON: normalizeJson }
+);
+
+export interface IAiUsageLogDocument extends Document {
+  id: string;
+  feature: string;
+  status: 'success' | 'error' | 'rate_limited';
+  statusCode: number;
+  latencyMs: number;
+  cached: boolean;
+  errorCode?: string;
+  createdAt: string;
+}
+
+export const AiUsageLogSchema = new Schema<IAiUsageLogDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    feature: { type: String, required: true, index: true },
+    status: { type: String, enum: ['success', 'error', 'rate_limited'], required: true, index: true },
+    statusCode: { type: Number, required: true },
+    latencyMs: { type: Number, default: 0 },
+    cached: { type: Boolean, default: false },
+    errorCode: { type: String },
+    createdAt: { type: String, required: true, index: true }
+  },
+  { collection: 'aiusagelogs', timestamps: true, toJSON: normalizeJson }
+);
+
 export const UserApplicationModel: Model<IUserApplicationDocument> =
   mongoose.models.UserApplication || mongoose.model<IUserApplicationDocument>('UserApplication', UserApplicationSchema);
+
+export const SemesterConfigModel: Model<ISemesterConfigDocument> =
+  mongoose.models.SemesterConfig || mongoose.model<ISemesterConfigDocument>('SemesterConfig', SemesterConfigSchema);
+
+export const CareerRoadmapModel: Model<ICareerRoadmapDocument> =
+  mongoose.models.CareerRoadmap || mongoose.model<ICareerRoadmapDocument>('CareerRoadmap', CareerRoadmapSchema);
+
+export const AdminAuditLogModel: Model<IAdminAuditLogDocument> =
+  mongoose.models.AdminAuditLog || mongoose.model<IAdminAuditLogDocument>('AdminAuditLog', AdminAuditLogSchema);
+
+export const AiUsageLogModel: Model<IAiUsageLogDocument> =
+  mongoose.models.AiUsageLog || mongoose.model<IAiUsageLogDocument>('AiUsageLog', AiUsageLogSchema);
