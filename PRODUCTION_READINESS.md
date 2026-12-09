@@ -1,63 +1,67 @@
-# Smart Study Buddy — Production Readiness Report
+# Smart Study Buddy — Production Readiness Report (Phase 17 Final Audit)
 
 **Assessment Date:** December 9, 2026  
 **Repository:** `https://github.com/rajat318/smart-study-buddy.git`  
-**Audit Scope:** Phases 4–12 end-to-end architecture, dependency & security audit, MongoDB integrity, deployment configuration, persistent storage evaluation, live Gemini AI verification, and production-mode Chromium CDP verification.
+**Audit Scope:** Phases 15–17 comprehensive functional verification, security & RBAC audit, MongoDB & GridFS persistence checks, live Judge0 CE & Gemini API testing, isolated headless Chromium CDP browser testing, performance benchmarking, and live Render probe.
 
 ---
 
-## Overall Readiness Verdict
+## Overall Production Readiness Verdict
 
-**Status: DEPLOYMENT-READY CORE WITH OPTIONAL PERSISTENT VOLUME RECOMMENDATION**
+**Verdict: CORE APPLICATION VERIFIED FOR PRODUCTION BUILD — EXTERNAL LIVE RENDER SMOKE CHECK PENDING DEPLOYED `APP_URL`**
 
-- **Deployment-Ready Now:** Authentication (`bcryptjs` 12 rounds + fail-closed `JWT_SECRET` + production no-default-admin bootstrap), Student & Admin RBAC, Multi-Degree Curriculum, PDF Notes & Community PYQ Archive, Learning Resources, all Gemini AI features, Adaptive Quiz Engine (accurate final scoring & duplicate guard), secure `MarkdownRenderer` (`react-markdown` + `remark-gfm` + XSS/URL sanitization), Coding Arena live multi-language execution via isolated **Judge0 CE** (`Python`, `JavaScript`, `C`, `C++`, `Java`), Pomodoro/To-Do/Study Planner/Progress & Streak, Career Guidance, production SPA refresh & JSON `404` API handling, `/api/health` & `/healthz`, graceful `SIGTERM`/`SIGINT` shutdown, strict CORS/HSTS/NoSQL sanitization, bundle lazy-loading, and `0` vulnerabilities in `npm audit --omit=dev`.
-- **Requires Hosting Configuration Only For Persistent Cloud Uploads:**
-  1. **Persistent PDF Uploads Across Cloud Redeploys:** Locally uploaded PDF Notes/PYQs require mounting a persistent disk/volume at `UPLOADS_DIR` (or adapting Multer to S3/Cloudflare R2). Container-local `./uploads` is ephemeral on stateless free PaaS containers.
-  2. **Coding Arena Sandbox Override (Optional):** Live isolated execution defaults to free **Judge0 CE (`https://ce.judge0.com`)** out of the box; high-traffic deployments can optionally point `JUDGE0_API_URL`/`JUDGE0_API_KEY` or `PISTON_API_URL` at a dedicated sandbox instance.
-
----
-
-## Module-Wise Verification Status (Phase 12 Production Run)
-
-| Module | Build & API Status | Runtime Verification (Phase 12) | Deployment Status |
-|---|---|---|---|
-| **Landing, Theme & Mobile Nav** | Complete | Chrome CDP (`360px`–`1920px`, mobile drawer `0px` overflow) | **Deployment-Ready** |
-| **Student Auth, RBAC & Profile** | Complete | Registration, fail-closed `503` without DB in prod, `401`/`403` guards | **Deployment-Ready** |
-| **Admin Portal & Tables** | Complete | Chrome CDP Dashboard & `Student Directory` table (`1920px` + `360px`), Phase 8 CRUD/audit | **Deployment-Ready** |
-| **Curriculum & Semesters** | Complete | MongoDB `degrees`, `subjects`, `semesterconfigs` (`32` configs synced cleanly) | **Deployment-Ready** |
-| **PDF Notes Hub & PYQ Archive** | Complete | Admin upload (`201`), non-PDF rejection (`400`), search/filter, download (`%PDF-`), plus 15 e2e Community PYQ checks (AI screening, SHA-256/near-dup, quarantine `403`, privacy/prompt-injection guards, moderation, outage retry, restart persistence) | **Deployment-Ready (needs `UPLOADS_DIR` volume for durable cloud uploads)** |
-| **Learning Resources & Roadmaps** | Complete | Verified APIs & UI routes | **Deployment-Ready** |
-| **Gemini AI Suite (All 8 Endpoints)** | Complete | All 8 endpoints returned live `HTTP 200` against `gemini-3.5-flash-lite` | **Deployment-Ready (requires `GEMINI_API_KEY`)** |
-| **Pomodoro, To-Do & Study Planner** | Complete | Duplicate session guard (`201` -> `200 dup`), To-Do CRUD, Pomodoro reload restore, Notification/Audio API checks | **Deployment-Ready** |
-| **Progress & Streak Analytics** | Complete | Timezone-aware streak calculation & MongoDB aggregation verified | **Deployment-Ready** |
-| **Internship Hub** | Complete | Bookmark, filter & 5-stage Kanban persistence verified | **Deployment-Ready** |
-| **Coding & Practice Arena** | Complete | UI, Monaco, AI Mentor (`MarkdownRenderer`), hidden test protection, plus live Judge0 CE execution (`Python`, `JS`, `C`, `C++`, `Java`), compilation/runtime/TLE handling, custom stdin & MongoDB submissions | **Deployment-Ready** |
+- **Critical Bugs Remaining:** `0`
+- **Core Stack Verified Locally in Production Mode (`NODE_ENV=production`):** All backend APIs, MongoDB Atlas collections/indexes (`41` collections), GridFS binary persistence (`academic_pdfs`, `quarantine_pdfs`, `support_attachments`), authentication/RBAC, isolated headless Chromium CDP UI (`360px`–`1920px`, `0` uncaught JS exceptions), live Judge0 CE 5-language execution, Gemini AI endpoints (`gemini-3.5-flash-lite` + `gemini-3.5-flash` fallback), Support & Feedback Center, Notification Bell, and `0` vulnerabilities in `npm audit --omit=dev --audit-level=moderate`.
+- **Blocking Direct Live-Host Verification:** The deployed Render service `APP_URL` is not saved in the workspace environment (`.env.local` contains only `GEMINI_API_KEY`, `MONGODB_URI`, and `JWT_SECRET`). Probing candidate subdomains returned `404` on `https://smart-study-buddy.onrender.com/api/health` and timed out at `75s` on `https://smart-study-buddy-1.onrender.com/api/health`. Final live HTTPS smoke verification must be run against your actual Render service URL after Render auto-deploys the latest push.
 
 ---
 
-## Resolved Phase 11 & Phase 12 Findings
+## Module-Wise Status Classification
 
-1. **Production Dependency Advisories (`npm audit --omit=dev`):**
-   - Updated `express` (`4.22.2` -> `4.22.3`, updating `qs` to `6.16.2`) and added package `overrides` for `dompurify` (`^3.5.1`).
-   - `npm audit --omit=dev` now exits `0` with **0 vulnerabilities** (no `--force`, no breaking major upgrades). Note transparency: `monaco-editor@0.58.0` also bundles an internal copy at `esm/vs/base/browser/dompurify/dompurify.js` (`3.4.17`), though Monaco is used strictly as a code editor without exposing `SAFE_FOR_TEMPLATES` untrusted HTML template reparsing.
-2. **Mongoose 9 Deprecation Warnings:** Replaced all 14 `{ new: true }` option sites in [server.ts](./server.ts) with `{ returnDocument: 'after' }`; `0` Mongoose warnings emitted at runtime.
-3. **Production Deployment Hardening in [server.ts](./server.ts):**
-   - Added `GET /api/health` and `GET /healthz`.
-   - Added graceful shutdown (`SIGTERM`/`SIGINT` closing HTTP server cleanly and disconnecting Mongoose).
-   - Added `trust proxy` and HTTPS-proxy `Strict-Transport-Security` header support.
-   - Blocked hardcoded demo credential seeding and fallback auth in `NODE_ENV=production`; added env-based initial production admin creation (`ADMIN_EMAIL` + min 12-char `ADMIN_PASSWORD`).
-   - Added `UPLOADS_DIR` support in `server.ts` and `safeResolveUploadPath()`, plus non-destructive sync of missing bundled `seed-*.pdf` files into custom upload volumes.
-   - Added `app.all('/api/*', 404 JSON)` guard before React Router SPA fallback (`* -> dist/index.html`).
-4. **Deployment Files Created:** [.env.example](./.env.example), [Dockerfile](./Dockerfile), [.dockerignore](./.dockerignore), and [render.yaml](./render.yaml).
-5. **Documentation Completed:** [README.md](./README.md), [ARCHITECTURE.md](./ARCHITECTURE.md), [API_DOCUMENTATION.md](./API_DOCUMENTATION.md), [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md), [DEPLOYMENT.md](./DEPLOYMENT.md), and [TESTING.md](./TESTING.md).
-
----
-
-## Remaining Limitations & Deployment Prerequisites
-
-| Severity | Item | Impact & Action Required |
+| Module / Capability | Classification | Evidence Summary (Phase 17 Production Run) |
 |---|---|---|
-| **Medium** | **Ephemeral Disk on Free PaaS Hosts** | Free Render/Railway containers wipe local `./uploads` on redeploy. Mount a persistent disk via `UPLOADS_DIR` (or integrate S3/R2 object storage) if uploaded PDFs must persist across container rebuilds. |
-| **Low** | **Hosting Provider Cold Starts & Quotas** | Free-tier web services sleep after inactivity; Atlas M0 has `512 MB` storage; Gemini Free Tier and public Judge0 CE are subject to rate quotas. |
+| **Auth, Registration, Logout & RBAC** | **Verified Working** | Registration (`201`), login, logout, student/admin `401`/`403` isolation, bcryptjs (`0` plaintext passwords in DB), `/admin` -> `/admin/login` redirect & `AdminLayout` logout fix verified in Chromium CDP. |
+| **Curriculum & Degree/Semester Context** | **Verified Working** | All `4` degrees, `32` semester configs (+ `1` setting + legacy docs), Admin subject CRUD & immediate catalog cache invalidation verified. |
+| **Notes Hub & PDF Viewer Modal** | **Verified Working** | Valid multi-page PDF streaming (`Accept-Ranges: bytes`), GridFS `academic_pdfs` zero-disk restart survival (`48/48` synced), Chrome PDF modal preview without error alerts. |
+| **Community PYQ Archive & AI Screening** | **Verified Working** | Manual subject entry, Gemini screening (`Published` & `AI Verified` on valid fixtures), SHA-256 duplicate rejection (`409`), quarantine `403`, Admin approval/unpublish, zero-disk GridFS durability (`verify_phase15_all.mjs`). |
+| **Adaptive AI Quiz & Practice Papers** | **Verified Working** | Live Gemini `200` schema-validated generation, accurate final-only scoring, attempt deduplication (`verify_post_deploy_all_8.mjs` + `verify_phase17_code_and_ai.mjs`). |
+| **AI Mentor, Summarizer & Study Planner** | **Verified Working** | `academic`, `practical`, `industry` modes (`gemini-3.5-flash-lite` with `gemini-3.5-flash` fallback), 12s grounding timeout + honest ungrounded notice when Google Search grounding is unavailable on current quota, PDF/text summarization, and duplicate-safe To-Do sync. |
+| **Coding Arena (Monaco & Judge0 CE)** | **Verified Working** | Hidden test cases stripped (`hiddenTestCount` only), live Judge0 CE `Accepted` runs for `Python`, `JavaScript`, `C`, `C++`, and `Java`, `Compilation Error` & `Wrong Answer` submission persistence in MongoDB. |
+| **Career Roadmaps & Learning Resources** | **Verified Working** | `8` roadmaps across `4` degrees, milestone toggle/undo + restart persistence, degree-isolated contextual resources, honest empty state. |
+| **Internship & Career Guidance** | **Verified Working** | Verified in Chrome CDP that external listing directories, Kanban trackers, and external portal links remain removed; degree playbooks intact. |
+| **Pomodoro, To-Do, Progress & Streak** | **Verified Working** | Immediate UI task render, CRUD + cross-user `403`, duplicate Pomodoro `sessionKey` protection, streak missed-day handling, restart durability (`verify_phase10.mjs` + CDP). |
+| **Help, Support, Reviews & Notifications** | **Verified Working** | Unique `TKT-...` reference numbers, `400` rejection of spoofed SVG-in-PNG uploads, private GridFS `support_attachments` (`403` cross-user), admin reply -> unread `NotificationBell` -> mark read -> reopen, upserted single overall review without stat inflation (`verify_support_feedback.mjs` + CDP). |
+| **Admin Portal (All Management Tabs)** | **Verified Working** | Real MongoDB telemetry, student suspend/activate, curriculum/notes/PYQ moderation, Support & Feedback triage & analytics, audit logs (`21` existing + isolated test logs cleaned). |
+| **Google Search Live Web Grounding** | **External Service Blocked** | Live Google Search grounding tool returned no citations / fell back on current Gemini API plan/quota; system transparently informs students (`groundingNote`) rather than fabricating live metrics. |
+| **Live Hosted Render End-to-End Check** | **External Service Blocked** | Actual Render service URL not present in local config; probed URLs returned `404` / `75s` timeout. Run post-push manual smoke check against your Render dashboard URL. |
 
-For step-by-step cloud setup, see [DEPLOYMENT.md](./DEPLOYMENT.md).
+---
+
+## Bugs & Issues Resolved During Phase 17 Audit
+
+1. **Hanging Gemini Fallback Model (`gemini-3.6-flash`):**
+   - **Finding:** Probing live Gemini models revealed `gemini-3.6-flash` timed out after `>15s` (`TIMEOUT_15S`), causing intermittent `504 AI_TIMEOUT` failures whenever retries switched to the fallback model, and `groundedChat.sendMessage` lacked an explicit timeout wrapper.
+   - **Fix:** Updated default fallback in [src/services/geminiService.ts](./src/services/geminiService.ts), [render.yaml](./render.yaml), and [.env.example](./.env.example) to verified `gemini-3.5-flash` (`~2.15s` response) alongside primary `gemini-3.5-flash-lite` (`~1.98s`), and added a `12s` `withTimeout` guard around Google Search grounding so slow grounding falls back cleanly to ungrounded generation.
+2. **Broken `/admin` Route & Admin Logout Destination:**
+   - **Finding:** Chrome CDP testing showed navigating to `/admin` fell into React Router's `* -> /` redirect, and clicking Logout inside [AdminLayout.tsx](./src/components/AdminLayout.tsx) called `navigate('/admin')`, sending admins to the landing page instead of `/admin/login`.
+   - **Fix:** Added `<Route path="/admin" element={<Navigate to="/admin/login" replace />} />` in [src/main.tsx](./src/main.tsx) and updated `AdminLayout.tsx` `handleLogout` to `navigate('/admin/login')`.
+
+---
+
+## Security Audit Summary
+
+- **Auth & Password Security:** `JWT_SECRET` fails closed if missing; `signAuthToken` expires in `7d`; suspended students blocked mid-session (`403 ACCOUNT_SUSPENDED`); `0` plaintext passwords in `platformusers` (`bcryptjs` 12 rounds). No hardcoded default admin password seeded in `NODE_ENV=production`.
+- **RBAC & Data Isolation:** Verified `401` (no token) and `403` (cross-student or student->admin) across Tickets, Support Messages, Notifications, Private Support Attachments (`support_attachments`), Private Quarantined PYQs (`quarantine_pdfs`), Todos, Study Plans, Code Submissions, and Admin APIs.
+- **Injection & XSS:** Request-boundary `stripNoSqlOperators` blocks `$`/`.` operators; [MarkdownRenderer.tsx](./src/components/MarkdownRenderer.tsx) parses via AST (`react-markdown` + `remark-gfm`) without raw HTML/XSS injection and restricts links to `http:`/`https:`/`mailto:`; AI prompts enforce `PROMPT_INJECTION_GUARD` + `wrapUntrustedAcademicContent`.
+- **Upload Security & Hidden Tests:** PDFs validated structurally (`inspectPdfDocument` + `validatePdfBuffer`); support screenshots validated via PNG/JPEG/WebP magic bytes blocking SVG/HTML/script payloads (`400`); coding problems strip `isHidden` test cases before returning problem details or `Run Code` results.
+- **Dependencies & Secrets:** `npm audit --omit=dev --audit-level=moderate` reported **`0` vulnerabilities**; secret scan across `134` tracked/unignored files (`scan_secrets_p12.mjs`) and git history (`AIzaSy`, `mongodb+srv://`) found **`0` leaked secrets**.
+
+---
+
+## Remaining Unresolved / External Considerations
+
+| Severity | Item | Impact & Mitigation |
+|---|---|---|
+| **Medium** | **Live Render Service Verification Deferred to User's Active URL** | Verify `/api/health`, `/admin/login`, and student dashboard workflows directly against your active Render dashboard URL once `9bae475` / Phase 17 commits finish auto-deploying. |
+| **Low** | **Google Search Grounding Quota Availability** | When Gemini's grounding tool hits plan/quota limits, the AI Mentor states explicitly that live web data could not be retrieved instead of fabricating statistics. |
+| **Low** | **Render Free Cold-Start Sleep & Public Judge0 CE Rate Limits** | Free Render web services sleep after 15 minutes idle (40–60s cold boot); high-traffic deployments can configure dedicated `JUDGE0_API_URL`/`JUDGE0_API_KEY` or self-hosted `PISTON_API_URL`. |

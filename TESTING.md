@@ -1,52 +1,36 @@
-# Testing & Verification Guide — Smart Study Buddy
+# Testing & Verification Guide — Smart Study Buddy (Phase 17 Final Run)
 
-This document records the verification strategy, automated regression coverage, live API/browser checks, and interactive validation checklists executed through **Phase 12**.
+This document records all automated API/E2E suites, isolated Chromium CDP browser tests, MongoDB & GridFS durability audits, live external service checks, and performance benchmarks executed in **Phase 17** on commit `9bae475` + Phase 17 fixes against `NODE_ENV=production` (`dist/` + `dist/server.cjs`).
+
+All temporary test student/admin accounts, support tickets, GridFS test files, and audit records were cleaned up automatically after verification.
 
 ---
 
-## 1. Automated Verification Run (Phase 12 Production Verification)
+## 1. Latest Executed Verification Matrix (Phase 17)
 
-All automated checks in Phase 12 were executed against the compiled production build (`dist/` + `dist/server.cjs`) running with `NODE_ENV=production`, `TRUST_PROXY=true`, an isolated `PORT`, and an isolated temporary `UPLOADS_DIR` + temporary headless Chrome CDP profile. All temporary QA database records were removed automatically at teardown.
-
-### Latest Run Results (`53 / 53` Passed)
-
-| Category | Verified Checks | Result |
+| Suite / Command | Scope Covered | Result |
 |---|---|---|
-| **Type Safety & Build** | `npm run lint` (`tsc --noEmit`), `npm run build` (`vite build` + `esbuild server.ts`) | **0 errors** (`dist/server.cjs` `371.0 kB`, main chunk `285.39 kB`) |
-| **Deployment Readiness** | `GET /api/health` (`status: ok`, MongoDB `connected`, `UPLOADS_DIR` active), `GET /healthz`, bundled `seed-0.pdf` sync & download, React Router SPA refresh (`/`, `/login`, `/dashboard`, `/admin/dashboard`), unknown `/api/*` returning JSON `404`, `0` Mongoose `new: true` warnings | **Passed** |
-| **Security & Auth** | `x-powered-by` disabled, `nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, HTTPS proxy `Strict-Transport-Security`, strict CORS reject on untrusted origin, NoSQL operator payload rejected (`400`), invalid JWT (`401`), student blocked from admin (`403`), fail-closed `503` when `MONGODB_URI` is missing in `NODE_ENV=production` | **Passed** |
-| **PDF Notes & PYQs** | Non-PDF upload rejected (`400`), Admin PDF note & PYQ upload (`201`), student search & filter lookup, file download starting with `%PDF-`, Admin deletion cleanup | **Passed** |
-| **Live Gemini AI Endpoints** | Single live requests against `gemini-3.5-flash-lite`: `chat-tutor`, `generate-quiz`, `summarize-notes`, `generate-questions`, `generate-study-plan`, `code/ai-help`, `career/guidance`, `generate-cover-letter` (`HTTP 200` with schema checks) | **Passed (`8 / 8`)** |
-| **Coding Execution Guard** | `GET /api/code/status`, `POST /api/code/run` returns honest `503` when public `emkc.org` lacks API key/sandbox config | **Passed** |
-| **Productivity & Chrome CDP** | To-Do creation, Pomodoro duplicate `sessionKey` guard (`201` -> `200 duplicate`), Chrome Notification & Web Audio API availability, Pomodoro running state restored after page reload, Student PDF Viewer Modal preview/download UI, PYQ Hub display, Mobile `360px` navigation drawer (`overflow=0px`), Admin Dashboard telemetry & Student Directory table (`1920px` + `360px overflow=0px`), `0` uncaught JS exceptions | **Passed** |
+| `npm run lint` | Full TypeScript type-checking (`tsc --noEmit`) | **Passed (`0` errors)** |
+| `npm run build` | Production Vite build (`dist/assets/*`, CSS `18.05 kB` gzip, main `59.31 kB` gzip) + Express server bundle (`dist/server.cjs` `568.3 kB`) | **Passed (`0` errors)** |
+| `verify_phase17_cdp.mjs` (Isolated Chromium CDP) | Real headless Chrome across `360px`, `390px`, `768px`, `1366px`, `1920px` (`<=2px` overflow); Landing page; Student Registration & Sign Out; Dark/Light theme inversion; Navbar `NotificationBell`; Notes PDF preview (`0` error banners); To-Do UI task add & immediate render; Internship Guidance legacy cleanup check; Coding Arena sandbox & clean status UI; Help & Feedback ticket UI submit (`TKT-...`); Admin login via `/admin` -> `/admin/login`; Admin Support & Feedback queue displaying new student ticket at `360px` & desktop | **Passed (`0` uncaught JS exceptions)** |
+| `verify_phase17_code_and_ai.mjs` | Production fail-closed `503` when `MONGODB_URI` is missing; server startup (`2612ms`); `/api/health` (`10ms`), `/api/coding/problems` (`87ms`); Admin subject CRUD + immediate catalog cache invalidation; Hidden test stripping; Live Judge0 CE (`https://ce.judge0.com`) execution across `Python`, `JavaScript`, `C`, `C++`, and `Java` (`Accepted` + `Compilation Error` + `Wrong Answer` persistence); Live Gemini `200` on `/api/code/ai-help`, `/api/ai/generate-quiz`, `/api/ai/summarize-notes`, `/api/ai/generate-questions`, `/api/ai/generate-study-plan` | **Passed** |
+| `verify_support_feedback.mjs` | Auth `401` & Admin RBAC `403`; Spoofed SVG-in-PNG rejection (`400`); Ticket `TKT-...` creation + `409` duplicate guard; Private GridFS `support_attachments` access control (`403` cross-student); Admin reply -> notification unread (`1`) -> mark read (`0`) -> student follow-up -> resolve -> mark-all-read -> reopen; Overall review upsert non-inflation & private-by-default setting; Admin analytics aggregation; Binary image & ticket persistence across server restart | **Passed** |
+| `verify_post_deploy_all_8.mjs` | Notes Markdown & duplicate-safe likes; To-Do CRUD/toggle/undo/isolation; All `8` Career Roadmaps across `4` degrees & milestone persistence; Contextual Resources; Restart persistence; AI Mentor `academic`, `practical`, `industry` modes + follow-up + honest grounding limitation notice; Quiz deduplication & Judge0 CE status/run | **Passed (`10 / 10`)** |
+| `verify_phase15_all.mjs` | Seed PDF canonical mappings; BCA Sem 5 notes; HTTP Range PDF streaming; Manual-subject PYQ submission + live Gemini screening (`Published` & `AI Verified`); SHA-256 duplicate `409` & quarantine `403`; Zero-disk GridFS durability across server restart; Admin moderation & GridFS cleanup (`404` after delete) | **Passed** |
+| `verify_phase10.mjs` | Pomodoro focus persistence, duplicate `sessionKey` guard (`201` -> `200 dup`), To-Do isolation, Study Plan progress & duplicate-safe To-Do sync, Consolidated Progress & missed-day Streak logic, Restart durability | **Passed** |
+| `db_integrity_audit.mjs` | Audited `41` MongoDB collections: `0` plaintext passwords, `0` duplicate emails/problem slugs, `0` orphaned PYQ subjectIds, `48/48` `academic_pdfs` synced in GridFS | **Passed** |
+| `scan_secrets_p12.mjs` & Git History Audit | `134` tracked/unignored files (`0` hits) + git history scan for `AIzaSy` & `mongodb+srv://` | **Passed (`0` secrets)** |
+| `npm audit --omit=dev --audit-level=moderate` | Production runtime dependency security audit | **Passed (`0` vulnerabilities)** |
+| Live Render Public Probe | Probed `smart-study-buddy.onrender.com` (`404 Not Found`) & `smart-study-buddy-1.onrender.com` (`75s` timeout); active Render `APP_URL` not stored in local repo/env | **External Service Blocked** |
 
 ---
 
-## 2. Prior Phase Suites (Phases 8–10)
+## 2. Live Render Post-Deployment Manual Checklist
 
-Earlier focused functional suites also verified and preserved across refactoring:
-- **Admin RBAC & Lifecycle:** Duplicate prevention (`409`), linked deletion guards (`409`), student suspend/activate (`403 ACCOUNT_SUSPENDED` enforcement), persistent `adminauditlogs`, and restart durability.
-- **Coding & Internships:** Isolated Piston-protocol verdicts (`Accepted`, `Wrong Answer`, `Compilation Error`, `Time Limit Exceeded` tested via local HTTP Piston-protocol responder), hidden test-case stripping (`hiddenTestCount` only), bookmarks, and 5-stage Kanban isolation.
-- **Productivity & Streaks:** Consecutive daily streak continuity and missed-day reset logic over `/api/progress/overview`.
+Once Render finishes deploying the latest `main` commit for your web service URL (`https://<your-render-service>.onrender.com`):
 
----
-
-## 3. Running Local Verification Checks
-
-```bash
-# Type-check & production bundle
-npm run lint
-npm run build
-
-# Dependency security audit (production dependencies only)
-npm audit --omit=dev
-```
-
----
-
-## 4. Remaining Manual Spot-Checks (Physical Browser / Hosting Environment)
-
-- **OS-Level Notification Permission Prompt:** Trigger `Notification.requestPermission()` in an interactive desktop/mobile browser session (headless Chromium keeps permission at `"default"`).
-- **Audio Output Hardware Check:** Listen to the Web Audio API completion chime on physical speakers/headphones at timer completion.
-- **Live Cloud Hosting Smoke Check (After Choosing a Host):** Verify `GET /api/health` on the live HTTPS domain and confirm persistence behavior for your chosen storage setup (`UPLOADS_DIR` volume or S3/R2 object storage).
-- **External Piston Sandbox Integration (Optional):** Once an authorized Piston endpoint or self-hosted Linux Docker Piston container is configured in `PISTON_API_URL`, run Python/JS/C++ submissions end-to-end in the Coding Arena.
+1. **Health & Cold Start:** Open `https://<your-render-service>.onrender.com/api/health` and confirm `status: "ok"`, `database.ready: true`, `ai.configured: true`, and `codingSandbox.available: true`.
+2. **Deep Link Refresh:** Refresh `/dashboard`, `/login`, and `/admin/login` directly in the browser to confirm React Router SPA routing resolves cleanly.
+3. **Student Core Flow:** Sign in, toggle a To-Do task, check a Career Roadmap milestone, preview a Notes PDF, submit a `Python` snippet in Coding Arena, send one AI Tutor question, and submit a test Support Ticket (with optional PNG screenshot).
+4. **Admin Moderation & Reply Flow:** Sign in at `/admin/login`, open **Support & Feedback**, reply to the test ticket, and verify the student account's navbar Notification Bell displays the unread alert and clears when clicked.
+5. **Cleanup:** Delete or close the temporary test ticket after verifying.
