@@ -1236,8 +1236,7 @@ const buildHealthPayload = async () => {
   const dbReady = readyState === 1;
   const stateLabel =
     readyState === 1 ? 'connected' : readyState === 2 ? 'connecting' : readyState === 3 ? 'disconnecting' : 'disconnected';
-  const pistonUrl = (process.env.PISTON_API_URL?.trim() || 'https://emkc.org/api/v2/piston').replace(/\/+$/, '');
-  const pistonConfigured = !pistonUrl.includes('emkc.org') || Boolean(process.env.PISTON_API_KEY?.trim());
+  const execCfg = getExecutionProviderConfig();
   const healthy = mongoConfigured ? dbReady : !IS_PRODUCTION;
 
   return {
@@ -1258,7 +1257,8 @@ const buildHealthPayload = async () => {
         model: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite'
       },
       execution: {
-        customSandboxConfigured: pistonConfigured
+        provider: execCfg.provider,
+        customSandboxConfigured: execCfg.provider === 'judge0' || execCfg.customPistonConfigured
       },
       storage: {
         mode: customUploadsDirConfigured ? 'configured-uploads-dir' : 'local-disk',
@@ -4065,38 +4065,67 @@ app.get('/api/quizzes/:id', async (req, res) => {
 app.post('/api/quizzes/submit', authenticateToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
-    const userId = (req as any).user.id;
-    const { quizId, answers, timeTakenSeconds } = req.body;
+    const userId = String((req as any).user.id);
+    const { quizId, answers, timeTakenSeconds, attemptId } = req.body;
     if (!quizId || !answers || typeof answers !== 'object') {
       return res.status(400).json({ error: 'quizId and answers are required.' });
     }
+    const cleanAttemptId =
+      typeof attemptId === 'string' && attemptId.trim() ? attemptId.trim().slice(0, 100) : undefined;
+    if (cleanAttemptId) {
+      const existing = await QuizResultModel.findOne({ userId, attemptId: cleanAttemptId }).lean();
+      if (existing) {
+        return res.status(200).json({
+          result: { ...existing, id: (existing as any).id || (existing as any)._id?.toString() },
+          duplicatePrevented: true
+        });
+      }
+    }
+
     const quiz = await QuizModel.findOne({ id: quizId }).lean() as Quiz | null;
     if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
 
     let correctCount = 0;
+    let incorrectCount = 0;
+    let unansweredCount = 0;
     const answerDetails = quiz.questions.map((q) => {
-      const userSelected = answers[q.id];
+      const rawSelected = (answers as Record<string, unknown>)[q.id];
+      const userSelected =
+        typeof rawSelected === 'number' && Number.isInteger(rawSelected) && rawSelected >= 0 && rawSelected < q.options.length
+          ? rawSelected
+          : -1;
       const isCorrect = userSelected === q.correctAnswerIndex;
-      if (isCorrect) correctCount++;
+      if (userSelected === -1) {
+        unansweredCount++;
+      } else if (isCorrect) {
+        correctCount++;
+      } else {
+        incorrectCount++;
+      }
       return {
         questionId: q.id,
-        selectedOption: typeof userSelected === 'number' ? userSelected : -1,
+        selectedOption: userSelected,
         isCorrect
       };
     });
 
     const totalQuestions = Math.max(1, quiz.questions.length);
     const score = Math.round((correctCount / totalQuestions) * 100);
+    const safeTimeSeconds = Math.min(86400, Math.max(0, Math.round(Number(timeTakenSeconds) || 0)));
 
     const created = await QuizResultModel.create({
       id: `res-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       quizId,
       quizTitle: quiz.title,
       userId,
+      attemptId: cleanAttemptId,
       score,
       totalQuestions: quiz.questions.length,
+      correctCount,
+      incorrectCount,
+      unansweredCount,
       percentage: score,
-      timeTakenSeconds: Number(timeTakenSeconds) || 0,
+      timeTakenSeconds: safeTimeSeconds,
       answers: answerDetails,
       completedAt: new Date().toISOString()
     });
@@ -5586,16 +5615,41 @@ const truncateExecutionOutput = (text: string) => {
   return `${text.slice(0, MAX_OUTPUT_BYTES)}\n... [Output truncated at 16 KB]`.trim();
 };
 
-const getPistonConfig = () => ({
-  baseUrl: (process.env.PISTON_API_URL?.trim() || 'https://emkc.org/api/v2/piston').replace(/\/+$/, ''),
-  apiKey: process.env.PISTON_API_KEY?.trim() || '',
-  timeoutMs: Math.min(Math.max(2000, Number(process.env.PISTON_HTTP_TIMEOUT_MS) || 8000), 20000)
-});
+const getExecutionProviderConfig = () => {
+  const pistonUrl = (process.env.PISTON_API_URL?.trim() || 'https://emkc.org/api/v2/piston').replace(/\/+$/, '');
+  const pistonKey = process.env.PISTON_API_KEY?.trim() || '';
+  const customPistonConfigured = !pistonUrl.includes('emkc.org') || Boolean(pistonKey);
 
-let lastPistonProbeCache: { checkedAt: number; available: boolean; statusMessage: string } = {
+  const judge0Url = (process.env.JUDGE0_API_URL?.trim() || 'https://ce.judge0.com').replace(/\/+$/, '');
+  const judge0Key = process.env.JUDGE0_API_KEY?.trim() || '';
+  const judge0Host = process.env.JUDGE0_API_HOST?.trim() || '';
+
+  const pref = (process.env.CODE_EXECUTION_PROVIDER?.trim() || 'auto').toLowerCase();
+  const provider: 'judge0' | 'piston' =
+    pref === 'piston' || (pref === 'auto' && customPistonConfigured) ? 'piston' : 'judge0';
+
+  const timeoutMs = Math.min(
+    Math.max(3000, Number(process.env.JUDGE0_TIMEOUT_MS || process.env.PISTON_TIMEOUT_MS || process.env.PISTON_HTTP_TIMEOUT_MS) || 12000),
+    25000
+  );
+
+  return {
+    provider,
+    pistonUrl,
+    pistonKey,
+    customPistonConfigured,
+    judge0Url,
+    judge0Key,
+    judge0Host,
+    timeoutMs
+  };
+};
+
+let lastSandboxProbeCache: { checkedAt: number; available: boolean; statusMessage: string; providerLabel: string } = {
   checkedAt: 0,
   available: false,
-  statusMessage: 'Not probed yet'
+  statusMessage: 'Not probed yet',
+  providerLabel: 'Judge0 CE Sandbox'
 };
 
 class ExecutionServiceError extends Error {
@@ -5611,23 +5665,23 @@ class ExecutionServiceError extends Error {
   }
 }
 
-// Helper: Map our language id to Piston API language & version
-const getPistonRuntime = (lang: string) => {
+// Helper: Map canonical language id to Judge0 & Piston runtimes
+const getCodeRuntime = (lang: string) => {
   switch (String(lang).toLowerCase().trim()) {
     case 'python':
     case 'py':
-      return { canonical: 'python' as const, language: 'python', version: '3.10.0', filename: 'main.py' };
+      return { canonical: 'python' as const, pistonLanguage: 'python', pistonVersion: '3.10.0', filename: 'main.py', judge0Id: 100 };
     case 'javascript':
     case 'js':
     case 'node':
-      return { canonical: 'javascript' as const, language: 'javascript', version: '18.15.0', filename: 'main.js' };
+      return { canonical: 'javascript' as const, pistonLanguage: 'javascript', pistonVersion: '18.15.0', filename: 'main.js', judge0Id: 102 };
     case 'cpp':
     case 'c++':
-      return { canonical: 'cpp' as const, language: 'c++', version: '10.2.0', filename: 'main.cpp' };
+      return { canonical: 'cpp' as const, pistonLanguage: 'c++', pistonVersion: '10.2.0', filename: 'main.cpp', judge0Id: 105 };
     case 'c':
-      return { canonical: 'c' as const, language: 'c', version: '10.2.0', filename: 'main.c' };
+      return { canonical: 'c' as const, pistonLanguage: 'c', pistonVersion: '10.2.0', filename: 'main.c', judge0Id: 103 };
     case 'java':
-      return { canonical: 'java' as const, language: 'java', version: '15.0.2', filename: 'Main.java' };
+      return { canonical: 'java' as const, pistonLanguage: 'java', pistonVersion: '15.0.2', filename: 'Main.java', judge0Id: 91 };
     default:
       return null;
   }
@@ -5645,6 +5699,274 @@ const sanitizePublicProblem = (p: any) => {
   };
 };
 
+const encodeBase64Utf8 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
+const decodeBase64Utf8 = (b64: unknown) =>
+  typeof b64 === 'string' && b64.length > 0 ? Buffer.from(b64, 'base64').toString('utf8') : '';
+
+const executeWithJudge0 = async (
+  language: string,
+  sourceCode: string,
+  stdin: string
+): Promise<{ stdout: string; stderr: string; exitCode: number; executionTimeMs: number; memoryKb: number; timedOut?: boolean; isCompileError?: boolean }> => {
+  const runtime = getCodeRuntime(language);
+  if (!runtime) {
+    throw new ExecutionServiceError(400, `Unsupported language "${language}". Supported: ${SUPPORTED_CODE_LANGUAGES.join(', ')}.`);
+  }
+
+  const { judge0Url, judge0Key, judge0Host, timeoutMs } = getExecutionProviderConfig();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (judge0Key) {
+    headers['X-Auth-Token'] = judge0Key;
+    headers['X-RapidAPI-Key'] = judge0Key;
+  }
+  if (judge0Host) {
+    headers['X-RapidAPI-Host'] = judge0Host;
+  }
+
+  const startTime = Date.now();
+  const totalBudgetMs = Math.max(timeoutMs, 22000);
+  try {
+    const response = await fetch(`${judge0Url}/submissions?base64_encoded=true&wait=false`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(Math.min(timeoutMs, 8000)),
+      headers,
+      body: JSON.stringify({
+        language_id: runtime.judge0Id,
+        source_code: encodeBase64Utf8(sourceCode),
+        stdin: encodeBase64Utf8(stdin || ''),
+        cpu_time_limit: 4,
+        wall_time_limit: 8,
+        memory_limit: 262144,
+        max_file_size: 1024
+      })
+    });
+
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => '');
+      const providerMsg = errBody ? errBody.slice(0, 180) : `HTTP ${response.status}`;
+      if (response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500) {
+        lastSandboxProbeCache = {
+          checkedAt: Date.now(),
+          available: false,
+          providerLabel: 'Judge0 CE Sandbox',
+          statusMessage: `Sandbox execution unavailable (${response.status}): ${providerMsg}`
+        };
+        throw new ExecutionServiceError(
+          503,
+          `Code execution sandbox is temporarily unavailable (${providerMsg}). No code was executed on the app server.`,
+          { providerMessage: providerMsg }
+        );
+      }
+      throw new ExecutionServiceError(502, `Execution engine rejected request: ${providerMsg}`, {
+        providerMessage: providerMsg
+      });
+    }
+
+    let data: any = await response.json();
+    while (
+      data?.token &&
+      (!data?.status?.id || data?.status?.id === 1 || data?.status?.id === 2) &&
+      Date.now() - startTime < totalBudgetMs
+    ) {
+      await new Promise((r) => setTimeout(r, 450));
+      const pollRes = await fetch(`${judge0Url}/submissions/${data.token}?base64_encoded=true`, {
+        headers,
+        signal: AbortSignal.timeout(6000)
+      });
+      if (!pollRes.ok) {
+        if (pollRes.status === 429 || pollRes.status >= 500) {
+          throw new ExecutionServiceError(503, `Code execution sandbox is temporarily busy (HTTP ${pollRes.status}).`, {
+            providerMessage: `Poll HTTP ${pollRes.status}`
+          });
+        }
+        break;
+      }
+      data = await pollRes.json();
+    }
+
+    if (data?.status?.id === 1 || data?.status?.id === 2) {
+      throw new ExecutionServiceError(503, 'Execution queue wait exceeded budget. Please try again in a few seconds.', {
+        providerMessage: 'Sandbox queue timeout'
+      });
+    }
+
+    const elapsed = Date.now() - startTime;
+    lastSandboxProbeCache = {
+      checkedAt: Date.now(),
+      available: true,
+      providerLabel: judge0Url.includes('ce.judge0.com') ? 'Judge0 CE Sandbox' : 'Custom Judge0 Sandbox',
+      statusMessage: 'Connected to isolated Judge0 execution sandbox.'
+    };
+    return mapJudge0SubmissionItem(data, elapsed);
+  } catch (err: any) {
+    if (err instanceof ExecutionServiceError) throw err;
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      throw new ExecutionServiceError(408, 'Execution timed out before finishing.', {
+        isTimeout: true,
+        providerMessage: 'Timed out waiting for isolated sandbox response'
+      });
+    }
+    const msg = err?.message || 'Unable to reach execution sandbox';
+    lastSandboxProbeCache = {
+      checkedAt: Date.now(),
+      available: false,
+      providerLabel: 'Judge0 CE Sandbox',
+      statusMessage: `External Judge0 sandbox unreachable: ${msg}`
+    };
+    throw new ExecutionServiceError(
+      503,
+      `Code execution sandbox is currently unreachable (${msg}). No code was executed on the app server.`,
+      { providerMessage: msg }
+    );
+  }
+};
+
+const mapJudge0SubmissionItem = (data: any, fallbackElapsedMs: number) => {
+  const statusId = Number(data?.status?.id || 0);
+  const statusDesc = String(data?.status?.description || '');
+
+  if (statusId === 13) {
+    throw new ExecutionServiceError(503, 'Remote execution sandbox encountered an internal error.', {
+      providerMessage: statusDesc
+    });
+  }
+
+  const stdout = truncateExecutionOutput(decodeBase64Utf8(data?.stdout));
+  const decodedStderr = decodeBase64Utf8(data?.stderr);
+  const decodedCompile = decodeBase64Utf8(data?.compile_output);
+  const decodedMessage = decodeBase64Utf8(data?.message);
+
+  const timedOut = statusId === 5;
+  const isCompileError = statusId === 6;
+  const isAccepted = statusId === 3;
+  const isWrongOrAccepted = isAccepted || statusId === 4;
+
+  const rawError = timedOut
+    ? decodedStderr || 'Time Limit Exceeded (execution exceeded sandbox CPU/wall time limit).'
+    : decodedCompile || decodedStderr || decodedMessage || (!isWrongOrAccepted ? statusDesc : '');
+
+  const timeSec = Number(data?.time);
+  const executionTimeMs = Number.isFinite(timeSec) && timeSec >= 0 ? Math.max(1, Math.round(timeSec * 1000)) : fallbackElapsedMs;
+  const memoryKb = typeof data?.memory === 'number' && data.memory > 0 ? Math.round(data.memory) : 1024;
+
+  return {
+    stdout,
+    stderr: truncateExecutionOutput(rawError),
+    exitCode: isAccepted ? 0 : 1,
+    executionTimeMs,
+    memoryKb,
+    timedOut,
+    isCompileError
+  };
+};
+
+const executeWithJudge0Batch = async (
+  language: string,
+  sourceCode: string,
+  stdins: string[]
+) => {
+  if (stdins.length <= 1) {
+    return Promise.all(stdins.map((s) => executeWithJudge0(language, sourceCode, s)));
+  }
+
+  const runtime = getCodeRuntime(language);
+  if (!runtime) {
+    throw new ExecutionServiceError(400, `Unsupported language "${language}". Supported: ${SUPPORTED_CODE_LANGUAGES.join(', ')}.`);
+  }
+
+  const { judge0Url, judge0Key, judge0Host, timeoutMs } = getExecutionProviderConfig();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (judge0Key) {
+    headers['X-Auth-Token'] = judge0Key;
+    headers['X-RapidAPI-Key'] = judge0Key;
+  }
+  if (judge0Host) {
+    headers['X-RapidAPI-Host'] = judge0Host;
+  }
+
+  const startTime = Date.now();
+  const totalBudgetMs = Math.max(timeoutMs, 26000);
+  try {
+    const createRes = await fetch(`${judge0Url}/submissions/batch?base64_encoded=true`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(Math.min(timeoutMs, 10000)),
+      headers,
+      body: JSON.stringify({
+        submissions: stdins.map((inp) => ({
+          language_id: runtime.judge0Id,
+          source_code: encodeBase64Utf8(sourceCode),
+          stdin: encodeBase64Utf8(inp || ''),
+          cpu_time_limit: 4,
+          wall_time_limit: 8,
+          memory_limit: 262144,
+          max_file_size: 1024
+        }))
+      })
+    });
+
+    if (!createRes.ok) {
+      const errBody = await createRes.text().catch(() => '');
+      const providerMsg = errBody ? errBody.slice(0, 180) : `HTTP ${createRes.status}`;
+      if (createRes.status === 401 || createRes.status === 403 || createRes.status === 429 || createRes.status >= 500) {
+        throw new ExecutionServiceError(
+          503,
+          `Code execution sandbox is temporarily unavailable (${providerMsg}). No code was executed on the app server.`,
+          { providerMessage: providerMsg }
+        );
+      }
+      throw new ExecutionServiceError(502, `Execution engine rejected batch: ${providerMsg}`, { providerMessage: providerMsg });
+    }
+
+    const tokenRows: any[] = await createRes.json();
+    const tokens = tokenRows.map((t) => String(t?.token || '')).filter(Boolean);
+    if (tokens.length !== stdins.length) {
+      throw new ExecutionServiceError(502, 'Execution engine returned incomplete batch tokens.');
+    }
+
+    const tokenCsv = tokens.join(',');
+    let items: any[] = [];
+    while (Date.now() - startTime < totalBudgetMs) {
+      await new Promise((r) => setTimeout(r, 500));
+      const pollRes = await fetch(`${judge0Url}/submissions/batch?tokens=${encodeURIComponent(tokenCsv)}&base64_encoded=true`, {
+        headers,
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!pollRes.ok) {
+        if (pollRes.status === 429 || pollRes.status >= 500) {
+          throw new ExecutionServiceError(503, `Code execution sandbox is temporarily busy (HTTP ${pollRes.status}).`);
+        }
+        continue;
+      }
+      const pd = await pollRes.json();
+      items = Array.isArray(pd?.submissions) ? pd.submissions : [];
+      if (items.length === tokens.length && items.every((it) => Number(it?.status?.id || 0) >= 3)) {
+        break;
+      }
+    }
+
+    if (items.length !== tokens.length || items.some((it) => Number(it?.status?.id || 0) < 3)) {
+      throw new ExecutionServiceError(503, 'Execution queue wait exceeded budget. Please try again in a few seconds.');
+    }
+
+    const elapsed = Date.now() - startTime;
+    lastSandboxProbeCache = {
+      checkedAt: Date.now(),
+      available: true,
+      providerLabel: judge0Url.includes('ce.judge0.com') ? 'Judge0 CE Sandbox' : 'Custom Judge0 Sandbox',
+      statusMessage: 'Connected to isolated Judge0 execution sandbox.'
+    };
+    return items.map((it) => mapJudge0SubmissionItem(it, elapsed));
+  } catch (err: any) {
+    if (err instanceof ExecutionServiceError) throw err;
+    const msg = err?.message || 'Unable to reach execution sandbox';
+    throw new ExecutionServiceError(
+      503,
+      `Code execution sandbox is currently unreachable (${msg}). No code was executed on the app server.`,
+      { providerMessage: msg }
+    );
+  }
+};
+
 /**
  * Executes a single code payload against standard input using isolated Piston API sandbox.
  * Untrusted student code is NEVER executed directly on the Express server.
@@ -5653,25 +5975,25 @@ const executeWithPiston = async (
   language: string,
   sourceCode: string,
   stdin: string
-): Promise<{ stdout: string; stderr: string; exitCode: number; executionTimeMs: number; memoryKb: number; timedOut?: boolean }> => {
-  const runtime = getPistonRuntime(language);
+): Promise<{ stdout: string; stderr: string; exitCode: number; executionTimeMs: number; memoryKb: number; timedOut?: boolean; isCompileError?: boolean }> => {
+  const runtime = getCodeRuntime(language);
   if (!runtime) {
     throw new ExecutionServiceError(400, `Unsupported language "${language}". Supported: ${SUPPORTED_CODE_LANGUAGES.join(', ')}.`);
   }
 
-  const { baseUrl, apiKey, timeoutMs } = getPistonConfig();
+  const { pistonUrl, pistonKey, timeoutMs } = getExecutionProviderConfig();
   const startTime = Date.now();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (pistonKey) headers.Authorization = `Bearer ${pistonKey}`;
 
   try {
-    const response = await fetch(`${baseUrl}/execute`, {
+    const response = await fetch(`${pistonUrl}/execute`, {
       method: 'POST',
       signal: AbortSignal.timeout(timeoutMs),
       headers,
       body: JSON.stringify({
-        language: runtime.language,
-        version: runtime.version,
+        language: runtime.pistonLanguage,
+        version: runtime.pistonVersion,
         files: [{ name: runtime.filename, content: sourceCode }],
         stdin: stdin || '',
         args: [],
@@ -5695,14 +6017,15 @@ const executeWithPiston = async (
       }
 
       if (response.status === 401 || response.status === 403 || response.status >= 500) {
-        lastPistonProbeCache = {
+        lastSandboxProbeCache = {
           checkedAt: Date.now(),
           available: false,
+          providerLabel: 'Piston Sandbox',
           statusMessage: `Sandbox execution unavailable (${response.status}): ${providerMsg}`
         };
         throw new ExecutionServiceError(
           503,
-          `Code execution sandbox is currently unavailable (${providerMsg}). Configure PISTON_API_URL to use a self-hosted Piston instance or whitelisted endpoint.`,
+          `Code execution sandbox is currently unavailable (${providerMsg}).`,
           { providerMessage: providerMsg }
         );
       }
@@ -5713,9 +6036,10 @@ const executeWithPiston = async (
     }
 
     const data = await response.json();
-    lastPistonProbeCache = {
+    lastSandboxProbeCache = {
       checkedAt: Date.now(),
       available: true,
+      providerLabel: 'Piston Sandbox',
       statusMessage: 'Connected to isolated Piston sandbox runtime.'
     };
 
@@ -5728,6 +6052,7 @@ const executeWithPiston = async (
 
     const stdout = truncateExecutionOutput(String(runResult.stdout || ''));
     const stderr = truncateExecutionOutput(String(compileResult.stderr || runResult.stderr || runResult.output || ''));
+    const isCompileError = Boolean(compileResult.code && compileResult.code !== 0);
     const exitCode =
       compileResult.code !== undefined && compileResult.code !== 0
         ? compileResult.code
@@ -5741,7 +6066,8 @@ const executeWithPiston = async (
       exitCode,
       executionTimeMs: elapsed,
       memoryKb: typeof runResult.memory === 'number' ? Math.max(256, Math.round(runResult.memory / 1024)) : 1024,
-      timedOut
+      timedOut,
+      isCompileError
     };
   } catch (err: any) {
     if (err instanceof ExecutionServiceError) throw err;
@@ -5752,9 +6078,10 @@ const executeWithPiston = async (
       });
     }
     const msg = err?.message || 'Unable to reach execution sandbox';
-    lastPistonProbeCache = {
+    lastSandboxProbeCache = {
       checkedAt: Date.now(),
       available: false,
+      providerLabel: 'Piston Sandbox',
       statusMessage: `External Piston sandbox unreachable: ${msg}`
     };
     throw new ExecutionServiceError(
@@ -5765,68 +6092,138 @@ const executeWithPiston = async (
   }
 };
 
+const executeIsolatedCode = async (language: string, sourceCode: string, stdin: string) => {
+  const cfg = getExecutionProviderConfig();
+  return cfg.provider === 'piston'
+    ? executeWithPiston(language, sourceCode, stdin)
+    : executeWithJudge0(language, sourceCode, stdin);
+};
+
+const executeIsolatedBatch = async (language: string, sourceCode: string, stdins: string[]) => {
+  const cfg = getExecutionProviderConfig();
+  if (cfg.provider === 'judge0') {
+    return executeWithJudge0Batch(language, sourceCode, stdins);
+  }
+  const results = [];
+  for (const inp of stdins) {
+    results.push(await executeWithPiston(language, sourceCode, inp));
+  }
+  return results;
+};
+
+const isCompileFailure = (runRes: { exitCode: number; stderr: string; isCompileError?: boolean }) => {
+  if (runRes.isCompileError) return true;
+  if (runRes.exitCode === 0) return false;
+  const lower = runRes.stderr.toLowerCase();
+  return (
+    /(^|\s)error:/i.test(runRes.stderr) ||
+    lower.includes('syntaxerror:') ||
+    lower.includes('indentationerror:') ||
+    lower.includes('compilation error')
+  );
+};
+
 /**
  * GET /api/code/status
- * Reports live Piston sandbox health, limits, and supported languages cleanly.
+ * Reports live isolated sandbox health, limits, and supported languages cleanly.
  */
 app.get('/api/code/status', async (_req, res) => {
-  const { baseUrl, apiKey, timeoutMs } = getPistonConfig();
-  const isCustomLocal = !baseUrl.includes('emkc.org');
+  const cfg = getExecutionProviderConfig();
   const now = Date.now();
 
-  if (now - lastPistonProbeCache.checkedAt > 30_000) {
-    try {
-      const headers: Record<string, string> = {};
-      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-      const probeRes = await fetch(`${baseUrl}/runtimes`, {
-        signal: AbortSignal.timeout(4000),
-        headers
-      });
-      if (!probeRes.ok) {
-        lastPistonProbeCache = {
+  if (now - lastSandboxProbeCache.checkedAt > 30_000) {
+    if (cfg.provider === 'judge0') {
+      try {
+        const headers: Record<string, string> = {};
+        if (cfg.judge0Key) {
+          headers['X-Auth-Token'] = cfg.judge0Key;
+          headers['X-RapidAPI-Key'] = cfg.judge0Key;
+        }
+        if (cfg.judge0Host) headers['X-RapidAPI-Host'] = cfg.judge0Host;
+        const probeRes = await fetch(`${cfg.judge0Url}/languages`, {
+          signal: AbortSignal.timeout(4500),
+          headers
+        });
+        const label = cfg.judge0Url.includes('ce.judge0.com') ? 'Judge0 CE Sandbox' : 'Custom Judge0 Sandbox';
+        if (!probeRes.ok) {
+          lastSandboxProbeCache = {
+            checkedAt: now,
+            available: false,
+            providerLabel: label,
+            statusMessage: `Judge0 service responded HTTP ${probeRes.status}.`
+          };
+        } else {
+          lastSandboxProbeCache = {
+            checkedAt: now,
+            available: true,
+            providerLabel: label,
+            statusMessage: 'Connected to isolated Judge0 CE sandbox runtime.'
+          };
+        }
+      } catch (err: any) {
+        lastSandboxProbeCache = {
           checkedAt: now,
           available: false,
-          statusMessage: `Execution service responded HTTP ${probeRes.status}.`
-        };
-      } else if (baseUrl.includes('emkc.org') && !apiKey) {
-        // Test execute policy honestly without executing untrusted code
-        lastPistonProbeCache = {
-          checkedAt: now,
-          available: false,
-          statusMessage:
-            'Public emkc.org /runtimes is reachable, but /execute requires whitelist access (HTTP 401 since Feb 2026) unless PISTON_API_URL or PISTON_API_KEY is configured.'
-        };
-      } else {
-        lastPistonProbeCache = {
-          checkedAt: now,
-          available: true,
-          statusMessage: isCustomLocal
-            ? 'Connected to configured Piston execution sandbox.'
-            : 'Connected to Piston execution sandbox.'
+          providerLabel: 'Judge0 CE Sandbox',
+          statusMessage: `Judge0 sandbox unreachable (${err?.message || 'network error'}).`
         };
       }
-    } catch (err: any) {
-      lastPistonProbeCache = {
-        checkedAt: now,
-        available: false,
-        statusMessage: `Piston sandbox unreachable (${err?.message || 'network error'}).`
-      };
+    } else {
+      const label = cfg.pistonUrl.includes('emkc.org') ? 'Piston (emkc.org)' : 'Self-Hosted Piston Sandbox';
+      try {
+        const headers: Record<string, string> = {};
+        if (cfg.pistonKey) headers.Authorization = `Bearer ${cfg.pistonKey}`;
+        const probeRes = await fetch(`${cfg.pistonUrl}/runtimes`, {
+          signal: AbortSignal.timeout(4000),
+          headers
+        });
+        if (!probeRes.ok) {
+          lastSandboxProbeCache = {
+            checkedAt: now,
+            available: false,
+            providerLabel: label,
+            statusMessage: `Execution service responded HTTP ${probeRes.status}.`
+          };
+        } else if (cfg.pistonUrl.includes('emkc.org') && !cfg.pistonKey) {
+          lastSandboxProbeCache = {
+            checkedAt: now,
+            available: false,
+            providerLabel: label,
+            statusMessage:
+              'Public emkc.org /execute requires whitelist access (HTTP 401) unless PISTON_API_URL or PISTON_API_KEY is configured.'
+          };
+        } else {
+          lastSandboxProbeCache = {
+            checkedAt: now,
+            available: true,
+            providerLabel: label,
+            statusMessage: 'Connected to configured Piston execution sandbox.'
+          };
+        }
+      } catch (err: any) {
+        lastSandboxProbeCache = {
+          checkedAt: now,
+          available: false,
+          providerLabel: label,
+          statusMessage: `Piston sandbox unreachable (${err?.message || 'network error'}).`
+        };
+      }
     }
   }
 
   return res.json({
-    available: lastPistonProbeCache.available,
-    provider: baseUrl.includes('emkc.org') ? 'Piston (emkc.org)' : 'Self-Hosted Piston Sandbox',
-    statusMessage: lastPistonProbeCache.statusMessage,
+    available: lastSandboxProbeCache.available,
+    provider: lastSandboxProbeCache.providerLabel,
+    statusMessage: lastSandboxProbeCache.statusMessage,
     supportedLanguages: [...SUPPORTED_CODE_LANGUAGES],
     maxSourceBytes: MAX_SOURCE_BYTES,
-    runTimeoutMs: timeoutMs
+    runTimeoutMs: cfg.timeoutMs
   });
 });
 
 /**
  * POST /api/code/run
- * Validates and relays source code to external Piston sandbox; never executes code on Express.
+ * Validates and relays source code to isolated sandbox (Judge0 CE or configured Piston); never executes code on Express.
  */
 app.post('/api/code/run', codeRunLimiter, optionalAuthenticateToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
@@ -5840,7 +6237,7 @@ app.post('/api/code/run', codeRunLimiter, optionalAuthenticateToken, async (req,
       return res.status(400).json({ error: `Source code exceeds the ${MAX_SOURCE_BYTES / 1024} KB limit.` });
     }
 
-    const runtime = getPistonRuntime(String(language));
+    const runtime = getCodeRuntime(String(language));
     if (!runtime) {
       return res.status(400).json({
         error: `Unsupported programming language "${language}". Supported languages: ${SUPPORTED_CODE_LANGUAGES.join(', ')}.`
@@ -5874,7 +6271,7 @@ app.post('/api/code/run', codeRunLimiter, optionalAuthenticateToken, async (req,
           isHidden: false
         }));
       }
-    } else if (problem && problem.testCases && problem.testCases.length > 0) {
+    } else if (stdin === undefined && problem && problem.testCases && problem.testCases.length > 0) {
       // "Run Code" executes visible sample test cases only; "Submit" evaluates visible + hidden cases server-side
       testCasesToRun = isSubmit ? problem.testCases : problem.testCases.filter((tc) => !tc.isHidden);
       if (testCasesToRun.length === 0) testCasesToRun = problem.testCases.slice(0, 1);
@@ -5883,12 +6280,8 @@ app.post('/api/code/run', codeRunLimiter, optionalAuthenticateToken, async (req,
     // Case A: Running single manual custom STDIN
     if (stdin !== undefined && testCasesToRun.length === 0) {
       try {
-        const runRes = await executeWithPiston(runtime.canonical, sourceCode, stdin);
-        const isCompileErr =
-          runRes.exitCode !== 0 &&
-          (runRes.stderr.toLowerCase().includes('error:') ||
-            runRes.stderr.toLowerCase().includes('syntaxerror') ||
-            runRes.stderr.toLowerCase().includes('compilation'));
+        const runRes = await executeIsolatedCode(runtime.canonical, sourceCode, stdin);
+        const isCompileErr = isCompileFailure(runRes);
         const executionResult: ExecutionResult = {
           stdout: runRes.stdout,
           stderr: runRes.stderr,
@@ -5928,7 +6321,7 @@ app.post('/api/code/run', codeRunLimiter, optionalAuthenticateToken, async (req,
               stdout: '',
               stderr: err.message,
               exitCode: 1,
-              executionTimeMs: getPistonConfig().timeoutMs,
+              executionTimeMs: getExecutionProviderConfig().timeoutMs,
               memoryKb: 0,
               status: 'Time Limit Exceeded'
             }
@@ -5947,46 +6340,49 @@ app.post('/api/code/run', codeRunLimiter, optionalAuthenticateToken, async (req,
     let combinedStdout = '';
     let combinedStderr = '';
 
-    for (const tc of testCasesToRun) {
-      let runRes;
-      try {
-        runRes = await executeWithPiston(runtime.canonical, sourceCode, tc.input);
-      } catch (err: any) {
-        if (err instanceof ExecutionServiceError && err.statusCode === 503) {
-          return res.status(503).json({
-            error: err.message,
+    let batchOutputs;
+    try {
+      batchOutputs = await executeIsolatedBatch(
+        runtime.canonical,
+        sourceCode,
+        testCasesToRun.map((tc) => tc.input)
+      );
+    } catch (err: any) {
+      if (err instanceof ExecutionServiceError && err.statusCode === 503) {
+        return res.status(503).json({
+          error: err.message,
+          serviceUnavailable: true,
+          providerMessage: err.providerMessage,
+          result: {
+            stdout: '',
+            stderr: err.message,
+            exitCode: 1,
+            executionTimeMs: 0,
+            memoryKb: 0,
+            status: 'Service Unavailable',
             serviceUnavailable: true,
-            providerMessage: err.providerMessage,
-            result: {
-              stdout: '',
-              stderr: err.message,
-              exitCode: 1,
-              executionTimeMs: 0,
-              memoryKb: 0,
-              status: 'Service Unavailable',
-              serviceUnavailable: true,
-              providerMessage: err.providerMessage
-            }
-          });
-        }
-        if (err instanceof ExecutionServiceError && err.isTimeout) {
-          allPassed = false;
-          finalStatus = 'Time Limit Exceeded';
-          combinedStderr += tc.isHidden ? '[Hidden Testcase] Time Limit Exceeded\n' : `[Testcase ${tc.id}] Time Limit Exceeded\n`;
-          testResults.push({
-            testCaseId: tc.id,
-            input: tc.isHidden ? '[Hidden Test Case]' : tc.input,
-            expectedOutput: tc.isHidden ? '[Hidden]' : tc.expectedOutput,
-            actualOutput: '',
-            passed: false,
-            executionTimeMs: getPistonConfig().timeoutMs,
-            error: 'Execution timed out.',
-            isHidden: tc.isHidden
-          });
-          continue;
-        }
-        throw err;
+            providerMessage: err.providerMessage
+          }
+        });
       }
+      if (err instanceof ExecutionServiceError && err.isTimeout) {
+        return res.json({
+          result: {
+            stdout: '',
+            stderr: err.message,
+            exitCode: 1,
+            executionTimeMs: getExecutionProviderConfig().timeoutMs,
+            memoryKb: 0,
+            status: 'Time Limit Exceeded'
+          }
+        });
+      }
+      throw err;
+    }
+
+    for (let i = 0; i < testCasesToRun.length; i++) {
+      const tc = testCasesToRun[i];
+      const runRes = batchOutputs[i];
 
       totalTime += runRes.executionTimeMs;
       if (runRes.memoryKb > maxMemory) maxMemory = runRes.memoryKb;
@@ -6006,13 +6402,8 @@ app.post('/api/code/run', codeRunLimiter, optionalAuthenticateToken, async (req,
         allPassed = false;
         if (runRes.timedOut) {
           finalStatus = 'Time Limit Exceeded';
-        } else if (runRes.exitCode !== 0) {
-          finalStatus =
-            runRes.stderr.toLowerCase().includes('error:') ||
-            runRes.stderr.toLowerCase().includes('syntaxerror') ||
-            runRes.stderr.toLowerCase().includes('compilation')
-              ? 'Compilation Error'
-              : 'Runtime Error';
+        } else if (runRes.exitCode !== 0 || runRes.isCompileError) {
+          finalStatus = isCompileFailure(runRes) ? 'Compilation Error' : 'Runtime Error';
         } else if (finalStatus === 'Accepted') {
           finalStatus = 'Wrong Answer';
         }

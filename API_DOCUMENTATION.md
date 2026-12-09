@@ -91,8 +91,8 @@ All AI endpoints return sanitized errors cleanly (`503 AI_NOT_CONFIGURED` if `GE
 
 | Method | Endpoint | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/code/status` | Public | Report Piston sandbox reachability, limits, and supported languages |
-| `POST` | `/api/code/run` | Optional JWT (`isSubmit` requires JWT) | Validate code/language/limits & execute externally via Piston (`503` if execution provider unauthorized/unreachable) |
+| `GET` | `/api/code/status` | Public | Report isolated sandbox (Judge0 CE / custom Piston) reachability, limits, and supported languages |
+| `POST` | `/api/code/run` | Optional JWT (`isSubmit` requires JWT) | Validate code/language/limits & execute in isolated remote Judge0 CE or custom Piston (`503` if unreachable) |
 | `GET` | `/api/coding/problems` & `/api/coding/problems/:id` | Public | Fetch coding problems (`hiddenTestCount` only; hidden cases stripped) |
 | `GET` | `/api/coding/progress` | Student JWT | Solved IDs & Easy/Medium/Hard progress summary |
 | `GET` | `/api/coding/submissions` | Student JWT | Authenticated user's code submission history |

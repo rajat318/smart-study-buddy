@@ -8,12 +8,12 @@
 
 ## Overall Readiness Verdict
 
-**Status: CONDITIONAL / DEPLOYMENT-READY CORE WITH TWO INFRASTRUCTURE CONFIGURATION REQUIREMENTS**
+**Status: DEPLOYMENT-READY CORE WITH OPTIONAL PERSISTENT VOLUME RECOMMENDATION**
 
-- **Deployment-Ready Now:** Authentication (`bcryptjs` 12 rounds + fail-closed `JWT_SECRET` + production no-default-admin bootstrap), Student & Admin RBAC, Multi-Degree Curriculum, PDF Notes & PYQs, Learning Resources, all 8 Gemini AI features, Pomodoro/To-Do/Study Planner/Progress & Streak, Career Roadmaps, Internship Hub, production SPA refresh & JSON `404` API handling, `/api/health` & `/healthz`, graceful `SIGTERM`/`SIGINT` shutdown, strict CORS/HSTS/NoSQL sanitization, bundle lazy-loading (`285.39 kB` entry), and `0` vulnerabilities in `npm audit --omit=dev`.
-- **Requires Hosting Configuration on Deploy:**
-  1. **Coding Arena Live Execution (High External Blocker):** Public `https://emkc.org/api/v2/piston/execute` is whitelist-gated (`HTTP 401` since Feb 2026). Live grading requires setting `PISTON_API_KEY` or hosting a Piston Docker container on Linux (`PISTON_API_URL`). Until configured, the server returns `503` and the UI displays a clear availability notice without running untrusted code on Express or fabricating outputs.
-  2. **Persistent PDF Uploads Across Cloud Redeploys:** Locally uploaded PDF Notes/PYQs require mounting a persistent disk/volume at `UPLOADS_DIR` (or adapting Multer to S3/Cloudflare R2). Container-local `./uploads` is ephemeral on stateless free PaaS containers.
+- **Deployment-Ready Now:** Authentication (`bcryptjs` 12 rounds + fail-closed `JWT_SECRET` + production no-default-admin bootstrap), Student & Admin RBAC, Multi-Degree Curriculum, PDF Notes & Community PYQ Archive, Learning Resources, all Gemini AI features, Adaptive Quiz Engine (accurate final scoring & duplicate guard), secure `MarkdownRenderer` (`react-markdown` + `remark-gfm` + XSS/URL sanitization), Coding Arena live multi-language execution via isolated **Judge0 CE** (`Python`, `JavaScript`, `C`, `C++`, `Java`), Pomodoro/To-Do/Study Planner/Progress & Streak, Career Guidance, production SPA refresh & JSON `404` API handling, `/api/health` & `/healthz`, graceful `SIGTERM`/`SIGINT` shutdown, strict CORS/HSTS/NoSQL sanitization, bundle lazy-loading, and `0` vulnerabilities in `npm audit --omit=dev`.
+- **Requires Hosting Configuration Only For Persistent Cloud Uploads:**
+  1. **Persistent PDF Uploads Across Cloud Redeploys:** Locally uploaded PDF Notes/PYQs require mounting a persistent disk/volume at `UPLOADS_DIR` (or adapting Multer to S3/Cloudflare R2). Container-local `./uploads` is ephemeral on stateless free PaaS containers.
+  2. **Coding Arena Sandbox Override (Optional):** Live isolated execution defaults to free **Judge0 CE (`https://ce.judge0.com`)** out of the box; high-traffic deployments can optionally point `JUDGE0_API_URL`/`JUDGE0_API_KEY` or `PISTON_API_URL` at a dedicated sandbox instance.
 
 ---
 
@@ -31,7 +31,7 @@
 | **Pomodoro, To-Do & Study Planner** | Complete | Duplicate session guard (`201` -> `200 dup`), To-Do CRUD, Pomodoro reload restore, Notification/Audio API checks | **Deployment-Ready** |
 | **Progress & Streak Analytics** | Complete | Timezone-aware streak calculation & MongoDB aggregation verified | **Deployment-Ready** |
 | **Internship Hub** | Complete | Bookmark, filter & 5-stage Kanban persistence verified | **Deployment-Ready** |
-| **Coding & Practice Arena** | Complete | UI, Monaco, AI Mentor (`200 OK`), hidden test protection & honest `503` fallback verified | **Conditional (live execution needs `PISTON_API_URL` / `PISTON_API_KEY`)** |
+| **Coding & Practice Arena** | Complete | UI, Monaco, AI Mentor (`MarkdownRenderer`), hidden test protection, plus live Judge0 CE execution (`Python`, `JS`, `C`, `C++`, `Java`), compilation/runtime/TLE handling, custom stdin & MongoDB submissions | **Deployment-Ready** |
 
 ---
 
@@ -57,8 +57,7 @@
 
 | Severity | Item | Impact & Action Required |
 |---|---|---|
-| **High** | **External Piston Code Execution (`HTTP 401`)** | Public `emkc.org /execute` is whitelist-only. Configure an authorized `PISTON_API_KEY` or host `ghcr.io/engineer-man/piston` on a Linux host with cgroups via `PISTON_API_URL`. |
-| **Medium** | **Ephemeral Disk on Free PaaS Hosts** | Free Render/Railway containers wipe local `./uploads` on redeploy. Mount a persistent disk via `UPLOADS_DIR` (or integrate S3/R2 object storage) if faculty-uploaded PDFs must persist across container rebuilds. |
-| **Low** | **Hosting Provider Cold Starts & Quotas** | Free-tier web services sleep after inactivity; Atlas M0 has `512 MB` storage; Gemini Free Tier is subject to RPM/RPD quotas. |
+| **Medium** | **Ephemeral Disk on Free PaaS Hosts** | Free Render/Railway containers wipe local `./uploads` on redeploy. Mount a persistent disk via `UPLOADS_DIR` (or integrate S3/R2 object storage) if uploaded PDFs must persist across container rebuilds. |
+| **Low** | **Hosting Provider Cold Starts & Quotas** | Free-tier web services sleep after inactivity; Atlas M0 has `512 MB` storage; Gemini Free Tier and public Judge0 CE are subject to rate quotas. |
 
 For step-by-step cloud setup, see [DEPLOYMENT.md](./DEPLOYMENT.md).

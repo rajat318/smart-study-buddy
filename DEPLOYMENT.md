@@ -16,7 +16,7 @@ Unified Node Web Service (Express + static dist/)
    ├── MongoDB Atlas (M0 Free Tier, 512 MB)
    ├── Persistent Volume mounted at UPLOADS_DIR (if hosting admin-uploaded PDFs permanently)
    ├── Google Gemini API (Free AI Studio tier / pay-as-you-go Flash)
-   └── Optional External Piston Container (for Coding Arena live grading)
+   └── Isolated Remote Sandbox (Judge0 CE default; optional self-hosted Piston/Judge0)
 ```
 
 Why a single unified service instead of split static frontend + backend?
@@ -34,7 +34,7 @@ Why a single unified service instead of split static frontend + backend?
 | **Database** | **MongoDB Atlas M0** | Yes (Permanent Free Tier) | 512 MB storage, shared RAM; sufficient for thousands of users, subjects, quizzes, and submissions | **\$0/mo** |
 | **PDF Storage** | Mounted Persistent Volume via `UPLOADS_DIR` (or Cloudflare R2 / S3) | Free on local Docker/VPS; R2 has 10 GB free tier (requires adapting Multer to S3 client) | **Critical:** Container-local `./uploads` is wiped on PaaS redeploys unless backed by a persistent disk or object storage | **\$0/mo** (Docker volume / VPS) or **\$0.25/GB/mo** (Render Disk) |
 | **AI Service** | **Google Gemini API (AI Studio)** | Yes (Free rate-limited tier) | Subject to RPM/RPD quota limits; `gemini-3.5-flash-lite` + server caching minimize usage | **\$0/mo** (within free quota) |
-| **Coding Arena Execution** | **Self-hosted Piston Docker** (`ghcr.io/engineer-man/piston`) or authorized Piston key | Free software (needs Linux VM/Docker with cgroups) | Public `emkc.org/api/v2/piston/execute` returns **HTTP 401** (whitelist-only since Feb 2026); free PaaS sandboxes typically lack privileged cgroups for containers | **\$0/mo** (on university/local Linux Docker) or **\$4–\$6/mo** (VPS with cgroups) |
+| **Coding Arena Execution** | **Judge0 CE (`https://ce.judge0.com`)** or self-hosted Judge0/Piston | Yes (`ce.judge0.com` free public sandbox, zero API key required) | Public Judge0 CE is rate-limited under heavy traffic; configurable via `JUDGE0_API_URL`/`JUDGE0_API_KEY` or `PISTON_API_URL` | **\$0/mo** (default) |
 
 **Total Monthly Cost for Academic Demo:** **\$0/month** (Render Free / Railway Trial + Atlas M0 + Gemini Free Tier), with **\$4–\$7/month** only if 24/7 uptime, attached persistent disk for uploaded PDFs, or Linux VPS execution isolation is desired.
 
@@ -93,13 +93,12 @@ Verify readiness: `curl http://localhost:3000/api/health`
 3. Supply secret values (`MONGODB_URI`, `GEMINI_API_KEY`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `APP_URL`, `ALLOWED_ORIGINS`) in the Render dashboard.
 4. Attach a Persistent Disk at `/var/data/uploads` and update `UPLOADS_DIR=/var/data/uploads` if faculty PDF uploads must persist across redeploys.
 
-### E. Enabling Coding Arena Live Execution (Optional Linux Host)
-Run a self-hosted Piston container on a Linux host supporting cgroups (note: `/execute` runs inside Piston's `isolate` sandbox):
-```bash
-docker run --privileged -dit -p 2000:2000 --name piston ghcr.io/engineer-man/piston
-```
-Then set on Smart Study Buddy:
+### E. Coding Arena Execution Configuration (Judge0 CE / Optional Self-Hosted Sandbox)
+Smart Study Buddy defaults cleanly to the free isolated **Judge0 CE** execution sandbox (`https://ce.judge0.com`) with zero API key needed for standard Python, JavaScript, C, C++, and Java execution.
+To override with a dedicated Judge0 instance or self-hosted Piston container:
 ```env
-PISTON_API_URL="http://<piston-host>:2000/api/v2"
+CODE_EXECUTION_PROVIDER="judge0" # or "piston"
+JUDGE0_API_URL="https://ce.judge0.com"
+JUDGE0_API_KEY="" # optional X-Auth-Token / RapidAPI key
 ```
-(Or configure an authorized `PISTON_API_KEY` if using a managed whitelist endpoint.)
+Or run self-hosted Piston on a Linux host supporting cgroups (`PISTON_API_URL="http://<piston-host>:2000/api/v2"`).

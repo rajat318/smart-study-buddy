@@ -37,6 +37,7 @@ import {
   CodingProgressSummary
 } from '../types';
 import { CURATED_CODING_PROBLEMS } from '../data/codingArenaData';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface CodingArenaProps {
   selectedDegree?: Degree;
@@ -212,10 +213,12 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
-  const executeCodeRequest = async (isSubmit: boolean) => {
+  const executeCodeRequest = async (isSubmit: boolean, forceCustomStdin = false) => {
+    const useCustomStdin = !isSubmit && (forceCustomStdin || activeTab === 'custom-stdin');
+    const hasCustomInput = Boolean(customStdin.trim()) || forceCustomStdin;
     if (isSubmit) setIsSubmitting(true);
     else setIsRunning(true);
-    setActiveTab('testcases');
+    setActiveTab(useCustomStdin && hasCustomInput ? 'terminal' : 'testcases');
     if (!isSubmit) setSubmissionCelebration(false);
 
     try {
@@ -224,7 +227,7 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
         sourceCode: code,
         problemId: currentProblem.id,
         isSubmit,
-        stdin: !isSubmit && activeTab === 'custom-stdin' && customStdin.trim() ? customStdin : undefined
+        stdin: useCustomStdin && hasCustomInput ? customStdin : undefined
       };
 
       const res = await fetch('/api/code/run', {
@@ -279,8 +282,9 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
     }
   };
 
-  const handleRunCode = () => executeCodeRequest(false);
-  const handleSubmitCode = () => executeCodeRequest(true);
+  const handleRunCode = () => executeCodeRequest(false, false);
+  const handleRunCustomStdin = () => executeCodeRequest(false, true);
+  const handleSubmitCode = () => executeCodeRequest(true, false);
 
   // Call Gemini AI for Socratic Debugging, Complexity Analysis, Optimization, or Hints
   const handleAiHelp = async (action: AiCodeHelpAction) => {
@@ -539,8 +543,8 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
             </div>
 
             {/* Problem Description */}
-            <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed space-y-2 whitespace-pre-line border-t border-slate-100 dark:border-slate-800 pt-3">
-              {currentProblem.description}
+            <div className="text-slate-700 dark:text-slate-300 border-t border-slate-100 dark:border-slate-800 pt-3">
+              <MarkdownRenderer content={currentProblem.description} />
             </div>
 
             {/* Sample Input & Output */}
@@ -562,13 +566,15 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
 
             {/* Constraints */}
             {currentProblem.constraints && currentProblem.constraints.length > 0 && (
-              <div className="space-y-1.5 bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-600 block">
+              <div className="space-y-1.5 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200/80 dark:border-slate-700">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 block">
                   Constraints & Limits
                 </span>
-                <ul className="list-disc list-inside text-xs text-slate-600 space-y-1 font-mono">
+                <ul className="list-disc list-inside text-xs text-slate-600 dark:text-slate-300 space-y-1 font-mono">
                   {currentProblem.constraints.map((c, i) => (
-                    <li key={i}>{c}</li>
+                    <li key={i}>
+                      <MarkdownRenderer compact content={c} className="inline" />
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -576,24 +582,24 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
 
             {/* Socratic Hints Accordion */}
             {currentProblem.hints && currentProblem.hints.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-slate-100">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                   <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
                   Guided Hints ({currentProblem.hints.length})
                 </span>
                 <div className="space-y-1.5">
                   {currentProblem.hints.map((hint, idx) => (
-                    <div key={idx} className="border border-amber-200/80 rounded-xl overflow-hidden bg-amber-50/40">
+                    <div key={idx} className="border border-amber-200/80 dark:border-amber-900/60 rounded-xl overflow-hidden bg-amber-50/40 dark:bg-amber-950/30">
                       <button
                         onClick={() => setShowHintIndex(showHintIndex === idx ? null : idx)}
-                        className="w-full text-left px-3 py-2 text-xs font-bold text-amber-900 flex items-center justify-between"
+                        className="w-full text-left px-3 py-2 text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center justify-between"
                       >
                         <span>Hint {idx + 1}</span>
                         <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showHintIndex === idx ? 'rotate-180' : ''}`} />
                       </button>
                       {showHintIndex === idx && (
-                        <div className="px-3 pb-2.5 text-xs text-amber-800 border-t border-amber-200/60 pt-2 leading-relaxed">
-                          {hint}
+                        <div className="px-3 pb-2.5 text-xs text-amber-900 dark:text-amber-100 border-t border-amber-200/60 dark:border-amber-900/60 pt-2 leading-relaxed">
+                          <MarkdownRenderer compact content={hint} />
                         </div>
                       )}
                     </div>
@@ -919,9 +925,11 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                             <XCircle className="w-5 h-5 text-rose-600" />
                           )}
                           <span className="font-extrabold text-sm">{executionResult.status}</span>
-                          <span className="text-xs font-medium">
-                            ({executionResult.passedTestCases} of {executionResult.totalTestCases} test cases passed)
-                          </span>
+                          {typeof executionResult.totalTestCases === 'number' && (
+                            <span className="text-xs font-medium">
+                              ({executionResult.passedTestCases ?? 0} of {executionResult.totalTestCases} test cases passed)
+                            </span>
+                          )}
                         </div>
 
                         {executionResult.status !== 'Accepted' && (
@@ -1009,12 +1017,12 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                   />
                   <div className="flex justify-end">
                     <button
-                      onClick={handleRunCode}
-                      disabled={isRunning}
-                      className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition-all flex items-center gap-1.5"
+                      onClick={handleRunCustomStdin}
+                      disabled={isRunning || isSubmitting || Boolean(sandboxStatus && !sandboxStatus.available)}
+                      className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition-all flex items-center gap-1.5 disabled:opacity-50"
                     >
                       <Play className="w-3.5 h-3.5" />
-                      <span>Execute with Custom Input</span>
+                      <span>{isRunning ? 'Running...' : 'Execute with Custom Input'}</span>
                     </button>
                   </div>
                 </div>
@@ -1023,6 +1031,22 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
               {/* TAB 3: Console Logs */}
               {activeTab === 'terminal' && (
                 <div className="space-y-2">
+                  {executionResult && (
+                    <div className="flex items-center justify-between text-xs px-1">
+                      <span
+                        className={`font-bold ${
+                          executionResult.status === 'Accepted'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        Status: {executionResult.status}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-500">
+                        {executionResult.executionTimeMs} ms · {executionResult.memoryKb} KB
+                      </span>
+                    </div>
+                  )}
                   <div className="bg-slate-950 text-slate-200 p-3.5 rounded-xl font-mono text-xs space-y-2 min-h-[140px] max-h-60 overflow-y-auto">
                     {executionResult ? (
                       <>
@@ -1116,33 +1140,38 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
                       <p className="text-[11px] text-slate-500">Examining syntax trees, Big-O bounds, and edge cases.</p>
                     </div>
                   ) : aiResponse ? (
-                    <div className="bg-gradient-to-br from-indigo-50/80 via-white to-blue-50/80 p-4 rounded-xl border border-indigo-200 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-black text-indigo-950 flex items-center gap-1.5">
-                          <Sparkles className="w-4 h-4 text-indigo-600" />
+                    <div className="bg-gradient-to-br from-indigo-50/80 via-white to-blue-50/80 dark:from-indigo-950/50 dark:via-slate-900 dark:to-blue-950/40 p-4 rounded-xl border border-indigo-200 dark:border-indigo-800/80 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-black text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
+                          <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                           AI Feedback: {aiResponse.action.toUpperCase()}
                         </span>
                         {aiResponse.timeComplexity && (
-                          <span className="text-[11px] font-bold bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-md border border-indigo-300">
+                          <span className="text-[11px] font-bold bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-200 px-2 py-0.5 rounded-md border border-indigo-300 dark:border-indigo-700">
                             Time: {aiResponse.timeComplexity} | Space: {aiResponse.spaceComplexity || 'O(1)'}
                           </span>
                         )}
                       </div>
 
                       {/* Main Explanation */}
-                      <div className="text-xs text-slate-700 leading-relaxed whitespace-pre-line bg-white p-3 rounded-lg border border-slate-200/80 shadow-2xs">
-                        {aiResponse.analysis}
+                      <div className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-900 p-3.5 rounded-lg border border-slate-200/80 dark:border-slate-700 shadow-2xs overflow-hidden">
+                        <MarkdownRenderer content={aiResponse.analysis} />
                       </div>
 
                       {/* Socratic Hints List */}
                       {aiResponse.hints && aiResponse.hints.length > 0 && (
-                        <div className="space-y-1">
-                          <span className="text-[11px] font-bold uppercase text-slate-500">
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">
                             Socratic Action Pointers:
                           </span>
-                          <ul className="list-disc list-inside text-xs text-slate-700 space-y-1">
+                          <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-200">
                             {aiResponse.hints.map((h, i) => (
-                              <li key={i}>{h}</li>
+                              <li key={i} className="flex items-start gap-2">
+                                <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-500" />
+                                <div className="min-w-0 flex-1">
+                                  <MarkdownRenderer compact content={h} />
+                                </div>
+                              </li>
                             ))}
                           </ul>
                         </div>
@@ -1150,9 +1179,9 @@ export const CodingArena: React.FC<CodingArenaProps> = ({
 
                       {/* Suggested Fix Concept */}
                       {aiResponse.suggestedFixConcept && (
-                        <div className="bg-amber-50 p-2.5 rounded-lg border border-amber-200 text-xs text-amber-900">
-                          <strong className="block font-bold">Optimization Direction:</strong>
-                          {aiResponse.suggestedFixConcept}
+                        <div className="bg-amber-50 dark:bg-amber-950/40 p-3 rounded-lg border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-100">
+                          <strong className="mb-1 block font-bold">Optimization Direction:</strong>
+                          <MarkdownRenderer compact content={aiResponse.suggestedFixConcept} />
                         </div>
                       )}
                     </div>
