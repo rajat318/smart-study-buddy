@@ -54,6 +54,8 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<'all' | 'videos' | 'hindi' | 'pdf' | 'books'>('all');
+  const [skillLevelFilter, setSkillLevelFilter] = useState<'all' | 'Beginner' | 'Intermediate' | 'Advanced'>('all');
+  const [languageFilter, setLanguageFilter] = useState<'all' | 'English' | 'Hindi' | 'Bengali'>('all');
   const [scopeSemesterOnly, setScopeSemesterOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [playing, setPlaying] = useState<Resource | null>(null);
@@ -63,6 +65,7 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
     setError('');
     try {
       const params = new URLSearchParams();
+      params.set('limit', '60');
       if (selectedDegree?.id) params.set('degree', selectedDegree.id);
       if (selectedSpecialization?.id && selectedSpecialization.id !== 'all') {
         params.set('specialization', selectedSpecialization.id);
@@ -70,7 +73,13 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
       if (scopeSemesterOnly && activeSemester) {
         params.set('semester', String(activeSemester));
       }
-      const res = await fetch(`/api/resources?${params.toString()}`);
+      if (skillLevelFilter !== 'all') {
+        params.set('skillLevel', skillLevelFilter);
+      }
+      if (languageFilter !== 'all') {
+        params.set('language', languageFilter);
+      }
+      const res = await fetch(`/api/resources/recommended?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load learning resources.');
       setResources(data.resources || []);
@@ -84,7 +93,7 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
 
   useEffect(() => {
     void loadResources();
-  }, [selectedDegree?.id, selectedSpecialization?.id, scopeSemesterOnly, activeSemester]);
+  }, [selectedDegree?.id, selectedSpecialization?.id, scopeSemesterOnly, activeSemester, skillLevelFilter, languageFilter]);
 
   const visible = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -103,7 +112,7 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
         resource.type === 'reference_book';
 
       if (filter === 'videos' && !isVideo) return false;
-      if (filter === 'hindi' && !(resource.language === 'Hindi' && isVideo)) return false;
+      if (filter === 'hindi' && resource.language !== 'Hindi') return false;
       if (filter === 'pdf' && !isPdfOrDocs) return false;
       if (filter === 'books' && !isBookOrLab) return false;
 
@@ -112,6 +121,9 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
           resource.title.toLowerCase().includes(q) ||
           (resource.channelName || '').toLowerCase().includes(q) ||
           resource.subjectName.toLowerCase().includes(q) ||
+          (resource.subjectCode || '').toLowerCase().includes(q) ||
+          (resource.module || '').toLowerCase().includes(q) ||
+          (resource.topics || []).some((t) => t.toLowerCase().includes(q)) ||
           (resource.description || '').toLowerCase().includes(q)
         );
       }
@@ -251,15 +263,41 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
           ))}
         </div>
 
-        <div className="relative w-full lg:w-72">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search playlists, books, subjects..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={skillLevelFilter}
+            onChange={(e) => setSkillLevelFilter(e.target.value as typeof skillLevelFilter)}
+            aria-label="Filter by skill level"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <option value="all">All Levels</option>
+            <option value="Beginner">Beginner</option>
+            <option value="Intermediate">Intermediate</option>
+            <option value="Advanced">Advanced</option>
+          </select>
+
+          <select
+            value={languageFilter}
+            onChange={(e) => setLanguageFilter(e.target.value as typeof languageFilter)}
+            aria-label="Filter by language"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <option value="all">All Languages</option>
+            <option value="English">English</option>
+            <option value="Hindi">Hindi</option>
+            <option value="Bengali">Bengali</option>
+          </select>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Search subjects, modules, topics..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            />
+          </div>
         </div>
       </div>
 
@@ -280,14 +318,34 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
           </button>
         </div>
       ) : visible.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500 dark:border-slate-700">
-          No resources found for this filter and curriculum selection.
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 space-y-2">
+          <p className="font-bold text-slate-700 dark:text-slate-200">
+            No curated external resources matched these exact filters.
+          </p>
+          <p className="text-xs">
+            Try resetting your level, language, or semester filters instead of browsing unrelated material.
+          </p>
+          {(filter !== 'all' || skillLevelFilter !== 'all' || languageFilter !== 'all' || scopeSemesterOnly || searchQuery) && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilter('all');
+                setSkillLevelFilter('all');
+                setLanguageFilter('all');
+                setScopeSemesterOnly(false);
+                setSearchQuery('');
+              }}
+              className="mt-1 inline-flex items-center rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+            >
+              Reset Filters
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {visible.map((resource) => {
             const href = resource.playlistUrl || resource.link;
-            const hasRealUrl = Boolean(href && href !== '#' && href.startsWith('http'));
+            const hasRealUrl = Boolean(href && href !== '#' && /^https?:\/\//i.test(href));
             return (
               <article
                 key={resource.id}
@@ -298,8 +356,16 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
                   <div className="p-4">
                     <div className="mb-2 flex flex-wrap gap-1.5">
                       <span className="rounded-md bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
-                        {resource.channelName || resource.category}
+                        {resource.channelName || resource.provider || resource.category}
                       </span>
+                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                        External Resource
+                      </span>
+                      {resource.skillLevel && (
+                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {resource.skillLevel}
+                        </span>
+                      )}
                       {resource.language && (
                         <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
                           {resource.language}
@@ -309,7 +375,13 @@ export const StudentResources: React.FC<StudentResourcesProps> = ({
                     <h2 className="line-clamp-2 text-sm font-black text-slate-900 dark:text-white">{resource.title}</h2>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                       {resource.subjectName} · Sem {resource.semester}
+                      {resource.module ? ` · ${resource.module}` : ''}
                     </p>
+                    {resource.relevanceReason && (
+                      <p className="mt-1.5 rounded-lg bg-emerald-50/70 px-2 py-1 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        Why relevant: {resource.relevanceReason}
+                      </p>
+                    )}
                     {resource.description && (
                       <p className="mt-2 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
                         {resource.description}

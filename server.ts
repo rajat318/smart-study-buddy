@@ -526,6 +526,84 @@ async function seedMongoDatabase() {
     console.log('Non-destructive Phase 5 MongoDB catalog sync completed.');
   }
 
+  // Idempotent Phase 14 data quality sync: fix broken '#' resource links, format seeded notes, enrich degree roadmaps
+  const phase14Marker = await configCol.findOne({ key: 'phase14-quality-sync-v1' });
+  if (!phase14Marker) {
+    await Promise.all([
+      ...ALL_NOTES.map((note) => {
+        const { content, summary, flashcards, ...insertOnly } = note;
+        return NoteModel.updateOne(
+          { id: note.id },
+          {
+            $set: {
+              content,
+              summary,
+              flashcards
+            },
+            $setOnInsert: { ...insertOnly, noteId: note.id }
+          },
+          { upsert: true }
+        );
+      }),
+      ...ALL_RESOURCES.map((resource) =>
+        ResourceModel.updateOne(
+          { id: resource.id },
+          {
+            $set: {
+              title: resource.title,
+              category: resource.category,
+              type: resource.type,
+              language: resource.language,
+              channelName: resource.channelName,
+              subjectId: resource.subjectId,
+              subjectName: resource.subjectName,
+              degreeId: resource.degreeId,
+              specializationId: resource.specializationId || 'all',
+              semester: resource.semester,
+              link: resource.link,
+              playlistUrl: resource.link,
+              description: resource.description,
+              tags: resource.tags || [],
+              module: resource.module,
+              topics: resource.topics || [],
+              skillLevel: resource.skillLevel,
+              verified: true
+            },
+            $setOnInsert: {
+              id: resource.id,
+              resourceId: resource.id,
+              uploadedBy: resource.uploadedBy || 'Faculty Curated'
+            }
+          },
+          { upsert: true }
+        )
+      ),
+      ...ALL_CAREER_ROADMAPS.map((roadmap) =>
+        CareerRoadmapModel.updateOne(
+          { id: roadmap.id },
+          { $set: roadmap },
+          { upsert: true }
+        )
+      )
+    ]);
+
+    await Promise.all(
+      ALL_NOTES.map((note) =>
+        NoteModel.updateOne(
+          { id: note.id, $or: [{ likedByUserIds: { $exists: false } }, { likedByUserIds: { $size: 0 } }] },
+          { $set: { likes: 0 } }
+        )
+      )
+    );
+
+    await configCol.updateOne(
+      { key: 'phase14-quality-sync-v1' },
+      { $set: { key: 'phase14-quality-sync-v1', syncedAt: new Date() } },
+      { upsert: true }
+    );
+    console.log('Non-destructive Phase 14 data quality sync completed.');
+  }
+
   // 3. Non-destructive Phase 8 sync for Career Roadmaps & Semester Configs (only if empty)
   if ((await CareerRoadmapModel.countDocuments()) === 0) {
     await Promise.all(
@@ -1042,7 +1120,7 @@ const optionalAuthenticateToken = (req: express.Request, _res: express.Response,
   next();
 };
 
-const mapPdfDocToNote = (pdf: any, subjectNameLookup: Map<string, string>): Note => ({
+const mapPdfDocToNote = (pdf: any, subjectNameLookup: Map<string, string>, viewerUserId?: string | null): Note => ({
   id: pdf._id ? pdf._id.toString() : String(pdf.id || ''),
   title: String(pdf.title || 'Faculty PDF Note'),
   subjectId: String(pdf.subjectId || ''),
@@ -1056,7 +1134,8 @@ const mapPdfDocToNote = (pdf: any, subjectNameLookup: Map<string, string>): Note
   fileType: 'pdf',
   fileSize: String(pdf.fileSize || ''),
   summary: String(pdf.description || `PDF uploaded by ${pdf.uploadedBy || 'Faculty'} (${pdf.fileSize || 'PDF'}).`),
-  likes: 0,
+  likes: Number(pdf.likes) || 0,
+  likedByMe: Boolean(viewerUserId && Array.isArray(pdf.likedByUserIds) && pdf.likedByUserIds.includes(viewerUserId)),
   downloadUrl: pdf.fileUrl,
   authorName: pdf.uploadedBy || 'Smart Study Buddy Faculty',
   isVerified: false,
@@ -1096,7 +1175,11 @@ const attachDynamicCountsToSubjects = async (subjectsList: Subject[]): Promise<S
   });
 };
 
-const getMergedNotesFromDb = async (degreeFilter?: DegreeId | null, semesterFilter?: number | null): Promise<Note[]> => {
+const getMergedNotesFromDb = async (
+  degreeFilter?: DegreeId | null,
+  semesterFilter?: number | null,
+  viewerUserId?: string | null
+): Promise<Note[]> => {
   const noteQuery: Record<string, any> = {};
   if (degreeFilter) noteQuery.$or = [{ degreeId: degreeFilter }, { degreeId: { $exists: false } }, { degreeId: null }];
   if (semesterFilter !== null && semesterFilter !== undefined && !isNaN(semesterFilter)) noteQuery.semester = semesterFilter;
@@ -1133,6 +1216,7 @@ const getMergedNotesFromDb = async (degreeFilter?: DegreeId | null, semesterFilt
     summary: n.summary,
     flashcards: n.flashcards,
     likes: Number(n.likes) || 0,
+    likedByMe: Boolean(viewerUserId && Array.isArray(n.likedByUserIds) && n.likedByUserIds.includes(viewerUserId)),
     downloadUrl: n.downloadUrl || n.fileUrl,
     authorName: String(n.authorName || n.uploadedBy || 'Smart Study Buddy Faculty'),
     isVerified: n.isVerified ?? false,
@@ -1141,7 +1225,7 @@ const getMergedNotesFromDb = async (degreeFilter?: DegreeId | null, semesterFilt
 
   const seenUrls = new Set(normalizedNotes.map((n) => n.downloadUrl).filter(Boolean));
   for (const pdf of pdfDocs as any[]) {
-    const mapped = mapPdfDocToNote(pdf, subjectMap);
+    const mapped = mapPdfDocToNote(pdf, subjectMap, viewerUserId);
     if (degreeFilter && mapped.degreeId !== degreeFilter) continue;
     if (mapped.downloadUrl && seenUrls.has(mapped.downloadUrl)) continue;
     normalizedNotes.push(mapped);
@@ -1295,7 +1379,7 @@ app.get('/api/curriculum/degrees', async (_req, res) => {
   }
 });
 
-app.get('/api/curriculum/subjects', async (req, res) => {
+app.get('/api/curriculum/subjects', optionalAuthenticateToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
     const rawDegree = req.query.degree as string;
@@ -1336,7 +1420,8 @@ app.get('/api/curriculum/subjects', async (req, res) => {
       );
     }
 
-    const allDegreeNotes = await getMergedNotesFromDb(degreeId, rawSemester);
+    const viewerUserId = (req as any).user?.id ? String((req as any).user.id) : null;
+    const allDegreeNotes = await getMergedNotesFromDb(degreeId, rawSemester, viewerUserId);
     const subjectIds = new Set(matchedSubjects.map((s) => s.id));
     const matchedNotes = allDegreeNotes.filter((n) => {
       if (subjectIds.has(n.subjectId)) return true;
@@ -3933,13 +4018,14 @@ app.put('/api/auth/profile', authenticateToken, async (req, res) => {
 // ==========================================
 // 3. NOTES & STUDY MATERIAL REST ROUTES (MongoDB Persisted)
 // ==========================================
-app.get('/api/notes', async (req, res) => {
+app.get('/api/notes', optionalAuthenticateToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
     const { degree, specialization, subjectId, semester, module: moduleFilter, fileType, search } = req.query;
     const dId = degree ? normalizeDegreeId(String(degree)) : null;
     const semNum = semester ? Number(semester) : null;
-    let result = await getMergedNotesFromDb(dId, semNum);
+    const viewerUserId = (req as any).user?.id ? String((req as any).user.id) : null;
+    let result = await getMergedNotesFromDb(dId, semNum, viewerUserId);
 
     if (specialization && String(specialization).toLowerCase() !== 'all') {
       const targetSpec = String(specialization).toLowerCase();
@@ -4021,13 +4107,38 @@ app.delete('/api/notes/:id', verifyAdminToken, async (req, res) => {
 
 app.post('/api/notes/:id/like', authenticateToken, async (req, res) => {
   if (!(await requireDatabase(res))) return;
-  const updated = await NoteModel.findOneAndUpdate(
-    { $or: [{ id: req.params.id }, { noteId: req.params.id }] },
-    { $inc: { likes: 1 } },
-    { returnDocument: 'after' }
-  );
-  if (!updated) return res.status(404).json({ error: 'Note not found.' });
-  return res.json({ likes: updated.likes });
+  const userId = String((req as any).user.id);
+  const noteId = req.params.id;
+
+  const existingNote = await NoteModel.findOne({ $or: [{ id: noteId }, { noteId }] });
+  if (existingNote) {
+    const likedUsers = Array.isArray((existingNote as any).likedByUserIds) ? (existingNote as any).likedByUserIds : [];
+    const alreadyLiked = likedUsers.includes(userId);
+    if (!alreadyLiked) {
+      const nextUsers = [...likedUsers, userId];
+      (existingNote as any).likedByUserIds = nextUsers;
+      existingNote.likes = Math.max(nextUsers.length, (Number(existingNote.likes) || 0) + 1);
+      await existingNote.save();
+    }
+    return res.json({ likes: Number(existingNote.likes) || 0, likedByMe: true, alreadyLiked });
+  }
+
+  if (mongoose.isValidObjectId(noteId)) {
+    const pdfDoc = await PdfNoteModel.findById(noteId);
+    if (pdfDoc) {
+      const likedUsers = Array.isArray((pdfDoc as any).likedByUserIds) ? (pdfDoc as any).likedByUserIds : [];
+      const alreadyLiked = likedUsers.includes(userId);
+      if (!alreadyLiked) {
+        const nextUsers = [...likedUsers, userId];
+        (pdfDoc as any).likedByUserIds = nextUsers;
+        (pdfDoc as any).likes = Math.max(nextUsers.length, (Number((pdfDoc as any).likes) || 0) + 1);
+        await pdfDoc.save();
+      }
+      return res.json({ likes: Number((pdfDoc as any).likes) || 0, likedByMe: true, alreadyLiked });
+    }
+  }
+
+  return res.status(404).json({ error: 'Note not found.' });
 });
 
 // ==========================================
@@ -4937,53 +5048,188 @@ app.get('/api/progress/overview', authenticateToken, async (req, res) => {
   }
 });
 
+const filterAndRankResources = (
+  rawDocs: any[],
+  opts: {
+    degree?: string;
+    specialization?: string;
+    semester?: number;
+    subjectId?: string;
+    subjectName?: string;
+    subjectCode?: string;
+    module?: string;
+    topic?: string;
+    skillLevel?: string;
+    category?: string;
+    type?: string;
+    language?: string;
+    search?: string;
+  }
+) => {
+  const seenUrls = new Set<string>();
+  const targetDegree = opts.degree ? normalizeDegreeId(opts.degree) : undefined;
+  const targetSpec = opts.specialization && opts.specialization.toLowerCase() !== 'all' ? opts.specialization.toLowerCase() : '';
+  const targetSubjId = opts.subjectId ? opts.subjectId.trim() : '';
+  const targetSubjName = opts.subjectName ? opts.subjectName.toLowerCase().trim() : '';
+  const targetSubjCode = opts.subjectCode ? opts.subjectCode.toLowerCase().trim() : '';
+  const topicTokens = `${opts.topic || ''} ${opts.module || ''}`
+    .toLowerCase()
+    .split(/[^a-z0-9+]+/)
+    .filter((t) => t.length >= 3);
+
+  const valid = [];
+  for (const raw of rawDocs) {
+    const resolvedUrl = String(raw.link || raw.playlistUrl || '').trim();
+    if (!resolvedUrl || resolvedUrl === '#' || (!resolvedUrl.startsWith('/') && !isValidHttpUrl(resolvedUrl))) {
+      continue;
+    }
+    const dedupeKey = resolvedUrl.toLowerCase();
+    if (seenUrls.has(dedupeKey)) continue;
+
+    // Strict degree & track guard: never recommend unrelated discipline materials
+    if (targetDegree && raw.degreeId && normalizeDegreeId(String(raw.degreeId)) !== targetDegree) {
+      continue;
+    }
+    if (targetSpec && raw.specializationId && String(raw.specializationId).toLowerCase() !== 'all' && String(raw.specializationId).toLowerCase() !== targetSpec) {
+      continue;
+    }
+    if (opts.semester && Number(raw.semester) !== Number(opts.semester)) {
+      continue;
+    }
+    if (targetSubjId && String(raw.subjectId || '') !== targetSubjId) {
+      continue;
+    }
+    if (opts.category && opts.category.toLowerCase() !== 'all' && String(raw.category || '').toLowerCase() !== opts.category.toLowerCase()) {
+      continue;
+    }
+    if (opts.type && opts.type.toLowerCase() !== 'all' && String(raw.type || '').toLowerCase() !== opts.type.toLowerCase()) {
+      continue;
+    }
+    if (opts.language && opts.language.toLowerCase() !== 'all') {
+      const langVal = String(raw.language || 'English').toLowerCase();
+      if (langVal !== opts.language.toLowerCase()) continue;
+    }
+    if (opts.skillLevel && opts.skillLevel.toLowerCase() !== 'all' && raw.skillLevel) {
+      if (String(raw.skillLevel).toLowerCase() !== opts.skillLevel.toLowerCase()) continue;
+    }
+
+    const hay = `${raw.title || ''} ${raw.subjectName || ''} ${raw.description || ''} ${raw.module || ''} ${(raw.topics || []).join(' ')} ${(raw.tags || []).join(' ')}`.toLowerCase();
+    if (opts.search && !hay.includes(opts.search.toLowerCase()) && !String(raw.channelName || '').toLowerCase().includes(opts.search.toLowerCase())) {
+      continue;
+    }
+
+    // Score & build clear human-readable relevance reason
+    let score = 0;
+    const reasons: string[] = [];
+    if (targetSubjId && String(raw.subjectId || '') === targetSubjId) {
+      score += 50;
+      reasons.push(`Exact subject match (${raw.subjectName})`);
+    } else if (targetSubjName && hay.includes(targetSubjName)) {
+      score += 35;
+      reasons.push(`Matches subject (${opts.subjectName})`);
+    }
+    if (targetSubjCode && hay.includes(targetSubjCode)) {
+      score += 20;
+    }
+    if (opts.semester && Number(raw.semester) === Number(opts.semester)) {
+      score += 15;
+      reasons.push(`Semester ${opts.semester}`);
+    }
+    if (topicTokens.length > 0) {
+      const matchedTokens = topicTokens.filter((tok) => hay.includes(tok));
+      if (matchedTokens.length === 0) {
+        continue;
+      }
+      score += matchedTokens.length * 15;
+      reasons.push(`Topic match: ${matchedTokens.slice(0, 2).join(', ')}`);
+    }
+    if (opts.skillLevel && opts.skillLevel.toLowerCase() !== 'all' && raw.skillLevel && String(raw.skillLevel).toLowerCase() === opts.skillLevel.toLowerCase()) {
+      score += 10;
+      reasons.push(`${raw.skillLevel} level`);
+    }
+    if (reasons.length === 0 && raw.degreeId) {
+      reasons.push(`${String(raw.degreeId).toUpperCase()} Sem ${raw.semester || 1} curriculum match`);
+    }
+    if (!String(resolvedUrl).includes('youtube.com/results')) {
+      score += 8; // Prefer direct official docs & verified portals over search links
+    }
+
+    seenUrls.add(dedupeKey);
+    valid.push({
+      ...raw,
+      id: String(raw.id || raw.resourceId || raw._id),
+      isExternal: !resolvedUrl.startsWith('/'),
+      relevanceScore: score,
+      relevanceReason: reasons.join(' · ') || 'Verified curriculum reference'
+    });
+  }
+
+  valid.sort((a, b) => b.relevanceScore - a.relevanceScore);
+  return valid;
+};
+
 app.get('/api/resources', async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
-    const { degree, specialization, semester, subjectId, category, type, language, search } = req.query;
+    const { degree, specialization, semester, subjectId, subjectName, subjectCode, module, topic, skillLevel, category, type, language, search } = req.query;
     const docs = await ResourceModel.find().sort({ seededAt: -1, createdAt: -1 }).lean();
-    let list = (docs as any[]).map((resource) => ({
-      ...resource,
-      id: String(resource.id || resource.resourceId || resource._id)
-    }));
-
-    if (degree) {
-      const dId = normalizeDegreeId(String(degree));
-      list = list.filter((r) => !r.degreeId || r.degreeId === dId);
-    }
-    if (specialization && String(specialization).toLowerCase() !== 'all') {
-      const targetSpec = String(specialization).toLowerCase();
-      list = list.filter((r) => !r.specializationId || r.specializationId === 'all' || String(r.specializationId).toLowerCase() === targetSpec);
-    }
-    if (semester) {
-      list = list.filter((r) => Number(r.semester) === Number(semester));
-    }
-    if (subjectId) {
-      list = list.filter((r) => r.subjectId === String(subjectId));
-    }
-    if (category && String(category).toLowerCase() !== 'all') {
-      list = list.filter((r) => String(r.category || '').toLowerCase() === String(category).toLowerCase());
-    }
-    if (type && String(type).toLowerCase() !== 'all') {
-      list = list.filter((r) => String(r.type || '').toLowerCase() === String(type).toLowerCase());
-    }
-    if (language && String(language).toLowerCase() !== 'all') {
-      list = list.filter((r) => String(r.language || '').toLowerCase() === String(language).toLowerCase());
-    }
-    if (search) {
-      const q = String(search).toLowerCase();
-      list = list.filter(
-        (r) =>
-          String(r.title || '').toLowerCase().includes(q) ||
-          String(r.description || '').toLowerCase().includes(q) ||
-          String(r.channelName || '').toLowerCase().includes(q) ||
-          String(r.subjectName || '').toLowerCase().includes(q)
-      );
-    }
-
+    const list = filterAndRankResources(docs as any[], {
+      degree: degree ? String(degree) : undefined,
+      specialization: specialization ? String(specialization) : undefined,
+      semester: semester ? Number(semester) : undefined,
+      subjectId: subjectId ? String(subjectId) : undefined,
+      subjectName: subjectName ? String(subjectName) : undefined,
+      subjectCode: subjectCode ? String(subjectCode) : undefined,
+      module: module ? String(module) : undefined,
+      topic: topic ? String(topic) : undefined,
+      skillLevel: skillLevel ? String(skillLevel) : undefined,
+      category: category ? String(category) : undefined,
+      type: type ? String(type) : undefined,
+      language: language ? String(language) : undefined,
+      search: search ? String(search) : undefined
+    });
     return res.json({ resources: list });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to load resources.' });
+  }
+});
+
+app.get('/api/resources/recommended', async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { degree, specialization, semester, subjectId, subjectName, subjectCode, module, topic, skillLevel, language, limit } = req.query;
+    const docs = await ResourceModel.find().sort({ seededAt: -1, createdAt: -1 }).lean();
+    let ranked = filterAndRankResources(docs as any[], {
+      degree: degree ? String(degree) : undefined,
+      specialization: specialization ? String(specialization) : undefined,
+      semester: semester ? Number(semester) : undefined,
+      subjectId: subjectId ? String(subjectId) : undefined,
+      subjectName: subjectName ? String(subjectName) : undefined,
+      subjectCode: subjectCode ? String(subjectCode) : undefined,
+      module: module ? String(module) : undefined,
+      topic: topic ? String(topic) : undefined,
+      skillLevel: skillLevel ? String(skillLevel) : undefined,
+      language: language ? String(language) : undefined
+    });
+
+    // If strict semester filter had zero matches, gracefully broaden across semesters within same degree (preserving topic/subject/skill filters)
+    if (ranked.length === 0 && !subjectId && semester && degree) {
+      ranked = filterAndRankResources(docs as any[], {
+        degree: String(degree),
+        specialization: specialization ? String(specialization) : undefined,
+        subjectName: subjectName ? String(subjectName) : undefined,
+        subjectCode: subjectCode ? String(subjectCode) : undefined,
+        module: module ? String(module) : undefined,
+        topic: topic ? String(topic) : undefined,
+        skillLevel: skillLevel ? String(skillLevel) : undefined,
+        language: language ? String(language) : undefined
+      });
+    }
+
+    const maxItems = Math.min(Math.max(1, Number(limit) || 12), 25);
+    return res.json({ resources: ranked.slice(0, maxItems) });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to recommend resources.' });
   }
 });
 
@@ -5544,14 +5790,27 @@ Each week must include realistic daily study tasks, dedicated revision sessions,
   }
 });
 
-// AI Feature 5: AI Tutor Chat (Single-call history replay preserving user & assistant turns)
+// AI Feature 5: AI Tutor Chat (3 Modes + Optional Grounding + Multi-Language + Context Aware)
 app.post('/api/ai/chat-tutor', aiRateLimiter, async (req, res) => {
   try {
-    const { message, history, contextSubject, degreeName = 'University Degree', specialization, semester, syllabusTopics } = req.body;
+    const {
+      message,
+      history,
+      contextSubject,
+      degreeName = 'University Degree',
+      specialization,
+      semester,
+      syllabusTopics,
+      mode = 'academic',
+      preferredLanguage = 'auto'
+    } = req.body;
     const cleanMessage = sanitizeAcademicText(message, 4000);
     if (!cleanMessage) {
       return res.status(400).json({ error: 'Message query is required.' });
     }
+
+    const validMode = mode === 'practical' || mode === 'industry' ? mode : 'academic';
+    const validLang = preferredLanguage === 'hindi' || preferredLanguage === 'bengali' || preferredLanguage === 'english' ? preferredLanguage : 'auto';
 
     const safeDegree = sanitizeAcademicText(degreeName, 100) || 'University Degree';
     const safeSpec = sanitizeAcademicText(specialization, 100) || 'Core Track';
@@ -5561,17 +5820,48 @@ app.post('/api/ai/chat-tutor', aiRateLimiter, async (req, res) => {
       ? syllabusTopics.slice(0, 15).map((t) => sanitizeAcademicText(t, 120)).filter(Boolean).join('; ')
       : '';
 
-    const systemInstruction = `You are "Smart Study AI", an expert multi-disciplinary Academic Tutor across Engineering (B.Tech), Computer Applications (BCA), Law (BA/BBA LLB), and Multimedia & Design.
-Current Student Context:
+    const modeDirectives: Record<'academic' | 'practical' | 'industry', string> = {
+      academic:
+        'ACADEMIC MODE: Prioritize conceptual rigor, exam-oriented derivations, syllabus alignment, statutory/theoretical accuracy, and worked examples.',
+      practical:
+        'PRACTICAL MODE: Focus on real-world software/legal/creative applications, hands-on code examples, project ideas, debugging tips, and step-by-step implementation.',
+      industry:
+        'INDUSTRY & CAREER MODE: Discuss industry workflows, real job skills, interview expectations, emerging tools, higher education, and professional growth tailored to the student.'
+    };
+
+    const langDirective =
+      validLang === 'hindi'
+        ? 'Respond primarily in natural Hindi (or clear Hinglish for technical terms where helpful).'
+        : validLang === 'bengali'
+        ? 'Respond primarily in natural Bengali (keeping technical programming/legal terms clear).'
+        : validLang === 'english'
+        ? 'Respond clearly in English.'
+        : 'Respond in the same language as the student prompt (supporting English, Hindi, and Bengali seamlessly).';
+
+    const needsFreshLookup =
+      validMode === 'industry' ||
+      /\b(2025|2026|latest|current|recent|trend|trends|market|salary|salaries|hiring|job market|demand|version|release)\b/i.test(
+        cleanMessage
+      );
+
+    const systemInstruction = `You are "Smart Study AI Mentor", an educational, technology, and career guidance assistant for students across Engineering (B.Tech), Computer Applications (BCA), Law (BA/BBA LLB), and Multimedia & Design.
+Student Profile (use to personalize depth & examples, NEVER to refuse valid practical, tech, or career questions):
 - Degree: ${safeDegree}
 - Specialization: ${safeSpec}
 - Semester: ${safeSem}
-- Active Subject / Focus: ${safeSubject}${safeSyllabus ? `\n- Curriculum Topics: ${safeSyllabus}` : ''}
+- Current Focus: ${safeSubject}${safeSyllabus ? `\n- Curriculum Topics: ${safeSyllabus}` : ''}
 
-Instructions:
-1. Give structured, accurate explanations tailored to the student's degree and semester.
-2. Provide clean code snippets, formulas, bare-act citations, or pipeline steps where applicable.
-3. Support follow-up questions directly using the conversation history.
+Active Conversation Mode:
+${modeDirectives[validMode]}
+
+Language & Formatting:
+- ${langDirective}
+- Format cleanly with Markdown headings, bullet lists, tables where helpful, and fenced code blocks with language tags.
+
+Strict Factual Integrity Rules:
+1. Answer legitimate questions about academic subjects, programming, industry workflows, emerging tech, interviews, projects, higher studies, and career paths even if outside the immediate semester syllabus.
+2. Stay within education, technology, legal/creative study, and career development (politely decline unrelated entertainment gossip, harmful content, or non-educational tasks).
+3. NEVER invent live job-market salaries, hiring percentages, company-specific recruiting quotas, fake URLs, or unverified statistics. Only cite URLs or recent market facts if directly supplied by live Search Grounding results; otherwise clearly state what is established general knowledge vs what should be verified live.
 4. ${PROMPT_INJECTION_GUARD}`;
 
     const safeHistory = Array.isArray(history)
@@ -5580,19 +5870,28 @@ Instructions:
           .map((h: any) => ({ sender: h.sender as 'user' | 'ai', text: h.text }))
       : [];
 
-    const replyText = await sendTutorTurn({
+    const turnResult = await sendTutorTurn({
       systemInstruction,
       history: safeHistory,
       message: cleanMessage,
+      enableGrounding: needsFreshLookup,
       dedupeKey: buildCacheKey('chat-tutor', {
         ip: req.ip,
         cleanMessage,
         safeSubject,
+        validMode,
+        validLang,
         historyLen: safeHistory.length
       })
     });
 
-    return res.json({ text: replyText });
+    return res.json({
+      text: turnResult.text,
+      mode: validMode,
+      grounded: turnResult.grounded,
+      groundingNote: turnResult.groundingNote,
+      citations: turnResult.citations
+    });
   } catch (err: any) {
     console.error('AI Tutor Error:', err?.message || err);
     return handleAiErrorResponse(res, err, 'AI Tutor chat failed.');

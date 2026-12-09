@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Sparkles,
@@ -8,9 +8,11 @@ import {
   ChevronRight,
   RotateCw,
   Eye,
-  FileArchive
+  FileArchive,
+  ExternalLink,
+  BookOpen
 } from 'lucide-react';
-import { Subject, Note, Flashcard, PyqPaper } from '../types';
+import { Subject, Note, Flashcard, PyqPaper, Resource } from '../types';
 
 interface SubjectDetailModalProps {
   subject: Subject | null;
@@ -33,9 +35,51 @@ export const SubjectDetailModal: React.FC<SubjectDetailModalProps> = ({
   onViewNote,
   onViewPyq
 }) => {
-  const [activeTab, setActiveTab] = useState<'syllabus' | 'notes' | 'pyqs' | 'flashcards'>('syllabus');
+  const [activeTab, setActiveTab] = useState<'syllabus' | 'notes' | 'pyqs' | 'resources' | 'flashcards'>('syllabus');
   const [currentFlashcardIndex, setCurrentFlashcardIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
+  const [selectedTopicFilter, setSelectedTopicFilter] = useState<string>('');
+  const [recommendedResources, setRecommendedResources] = useState<Resource[]>([]);
+  const [loadingResources, setLoadingResources] = useState<boolean>(false);
+
+  useEffect(() => {
+    setActiveTab('syllabus');
+    setSelectedTopicFilter('');
+  }, [subject?.id]);
+
+  useEffect(() => {
+    if (!subject || activeTab !== 'resources') return;
+    let active = true;
+    const loadResources = async () => {
+      setLoadingResources(true);
+      try {
+        const params = new URLSearchParams({
+          degree: subject.degreeId || 'btech',
+          semester: String(subject.semester),
+          subjectId: subject.id,
+          subjectName: subject.name,
+          subjectCode: subject.code,
+          limit: '8'
+        });
+        if (selectedTopicFilter) {
+          params.set('topic', selectedTopicFilter);
+        }
+        const res = await fetch(`/api/resources/recommended?${params.toString()}`);
+        const data = await res.json();
+        if (active && res.ok) {
+          setRecommendedResources(Array.isArray(data.resources) ? data.resources : []);
+        }
+      } catch {
+        if (active) setRecommendedResources([]);
+      } finally {
+        if (active) setLoadingResources(false);
+      }
+    };
+    loadResources();
+    return () => {
+      active = false;
+    };
+  }, [subject, activeTab, selectedTopicFilter]);
 
   if (!subject) return null;
 
@@ -105,6 +149,17 @@ export const SubjectDetailModal: React.FC<SubjectDetailModalProps> = ({
               }`}
             >
               PYQs ({subjectPyqs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('resources')}
+              className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                activeTab === 'resources'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'border border-slate-200/80 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+              }`}
+            >
+              Resources
             </button>
             {subjectFlashcards.length > 0 && (
               <button
@@ -202,7 +257,11 @@ export const SubjectDetailModal: React.FC<SubjectDetailModalProps> = ({
                         {note.title}
                       </h4>
                       <p className="mt-0.5 line-clamp-1 text-xs text-slate-500 dark:text-slate-400">
-                        {note.summary || note.content}
+                        {(note.summary || note.content)
+                          .replace(/```[\s\S]*?```/g, ' ')
+                          .replace(/[#*`_>|]/g, '')
+                          .replace(/\s+/g, ' ')
+                          .trim()}
                       </p>
                     </div>
 
@@ -211,6 +270,86 @@ export const SubjectDetailModal: React.FC<SubjectDetailModalProps> = ({
                     </span>
                   </div>
                 ))
+              )}
+            </div>
+          )}
+
+          {activeTab === 'resources' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Contextual Learning Resources
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Matched by degree ({subject.degreeId.toUpperCase()}), semester {subject.semester}, and subject topics.
+                  </p>
+                </div>
+                {subject.topics.length > 0 && (
+                  <select
+                    value={selectedTopicFilter}
+                    onChange={(e) => setSelectedTopicFilter(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 outline-hidden dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    <option value="">All Subject Modules</option>
+                    {subject.topics.map((topic) => (
+                      <option key={topic} value={topic}>
+                        {topic}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {loadingResources ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center text-xs font-semibold text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                  Matching relevant learning resources...
+                </div>
+              ) : recommendedResources.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-400">
+                  <BookOpen className="mx-auto mb-2 h-6 w-6 text-slate-400" />
+                  No verified external resources are tagged for this exact filter yet. Try clearing the module filter or explore the Learning Resources tab.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {recommendedResources.map((res) => {
+                    const href = res.playlistUrl || res.embedUrl || '';
+                    return (
+                      <div
+                        key={res.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                              {res.provider}
+                            </span>
+                            <span className="rounded bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                              External Resource
+                            </span>
+                          </div>
+                          <h4 className="text-sm font-bold text-slate-900 dark:text-white">{res.title}</h4>
+                          {res.relevanceReason && (
+                            <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                              Why relevant: {res.relevanceReason}
+                            </p>
+                          )}
+                          <p className="text-xs text-slate-500 dark:text-slate-400">{res.description}</p>
+                        </div>
+                        {href && /^https?:\/\//i.test(href) && (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                          >
+                            Open <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}
