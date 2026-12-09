@@ -21,7 +21,8 @@ import {
   ChevronRight,
   Youtube,
   FileArchive,
-  TrendingUp
+  TrendingUp,
+  LifeBuoy
 } from 'lucide-react';
 import { Degree, Specialization } from '../types';
 
@@ -79,6 +80,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'todos', label: 'Study To-Do Tracker', icon: CheckSquare, badge: 'Tasks' },
     { id: 'roadmaps', label: 'Career Roadmaps', icon: Compass, badge: 'Industry' },
     { id: 'study-plan', label: 'AI Study Schedule', icon: Calendar, badge: 'Planner' },
+    { id: 'help-support', label: 'Help & Feedback', icon: LifeBuoy, badge: 'Support' },
   ];
 
   return (
