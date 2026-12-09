@@ -1,12 +1,5 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
-import { 
-  SUPPORTED_DEGREES,
-  DEGREE_SEMESTERS,
-  ALL_SUBJECTS, 
-  ALL_NOTES, 
-  ALL_CAREER_ROADMAPS, 
-  ALL_RESOURCES 
-} from './data/curriculumData';
+import React, { useState, useEffect, useMemo, useRef, useCallback, Suspense, lazy } from 'react';
+import { SUPPORTED_DEGREES, DEGREE_SEMESTERS } from './data/degreeCatalog';
 import { 
   User, 
   Semester, 
@@ -14,7 +7,6 @@ import {
   Note, 
   TodoItem, 
   CareerRoadmap, 
-  Resource,
   Degree,
   Specialization,
   DegreeId,
@@ -23,8 +15,8 @@ import {
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
 import { SemesterView } from './components/SemesterView';
-import { DegreeSelectorModal } from './components/DegreeSelectorModal';
 
+const DegreeSelectorModal = lazy(() => import('./components/DegreeSelectorModal').then((m) => ({ default: m.DegreeSelectorModal })));
 const SubjectDetailModal = lazy(() => import('./components/SubjectDetailModal').then((m) => ({ default: m.SubjectDetailModal })));
 const PdfViewerModal = lazy(() => import('./components/PdfViewerModal').then((m) => ({ default: m.PdfViewerModal })));
 const AiQuizGeneratorModal = lazy(() => import('./components/AiQuizGeneratorModal').then((m) => ({ default: m.AiQuizGeneratorModal })));
@@ -44,21 +36,18 @@ const PyqHub = lazy(() => import('./components/PyqHub').then((m) => ({ default: 
 const StudyPlannerPanel = lazy(() => import('./components/StudyPlannerPanel').then((m) => ({ default: m.StudyPlannerPanel })));
 const StudentProgressDashboard = lazy(() => import('./components/StudentProgressDashboard').then((m) => ({ default: m.StudentProgressDashboard })));
 
-import { 
-  Sparkles, 
-  BookOpen, 
-  FileText, 
-  BrainCircuit, 
-  Clock, 
-  CheckSquare, 
-  Compass, 
-  Calendar, 
-  ShieldCheck, 
-  Flame, 
-  GraduationCap,
-  Cpu,
-  Layers
-} from 'lucide-react';
+import { Sparkles, BrainCircuit } from 'lucide-react';
+
+const DashboardTabSkeleton = () => (
+  <div className="space-y-4 animate-pulse py-4">
+    <div className="h-8 w-56 rounded-xl bg-slate-200 dark:bg-slate-800" />
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="h-36 rounded-2xl bg-slate-200/80 dark:bg-slate-800/80" />
+      <div className="h-36 rounded-2xl bg-slate-200/80 dark:bg-slate-800/80" />
+      <div className="h-36 rounded-2xl bg-slate-200/80 dark:bg-slate-800/80 hidden lg:block" />
+    </div>
+  </div>
+);
 
 interface AppProps {
   adminOnly?: boolean;
@@ -109,15 +98,17 @@ export default function App({ adminOnly = false }: AppProps) {
   const [semesters, setSemesters] = useState<Semester[]>(
     DEGREE_SEMESTERS[initialAcademic.degree.id] || DEGREE_SEMESTERS['btech']
   );
-  const [subjects, setSubjects] = useState<Subject[]>(ALL_SUBJECTS);
-  const [notes, setNotes] = useState<Note[]>(ALL_NOTES);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
   const [pyqs, setPyqs] = useState<PyqPaper[]>([]);
-  const [notesLoading, setNotesLoading] = useState<boolean>(false);
+  const [notesLoading, setNotesLoading] = useState<boolean>(true);
   const [notesError, setNotesError] = useState<string>('');
   const [pyqsLoading, setPyqsLoading] = useState<boolean>(false);
   const [pyqsError, setPyqsError] = useState<string>('');
   const [todos, setTodos] = useState<TodoItem[]>([]);
-  const [roadmaps, setRoadmaps] = useState<CareerRoadmap[]>(ALL_CAREER_ROADMAPS);
+  const [roadmaps, setRoadmaps] = useState<CareerRoadmap[]>([]);
+  const loadedPyqKeyRef = useRef<string>('');
+  const loadedRoadmapDegreeRef = useRef<string>('');
 
   // Modals state
   const [selectedSubject, setSelectedSubject] = useState<Subject | null>(null);
@@ -158,9 +149,11 @@ export default function App({ adminOnly = false }: AppProps) {
           localStorage.setItem('smart-study-buddy-user', JSON.stringify(syncedUser));
           setUser(syncedUser);
           const nextContext = getInitialAcademicContext(syncedUser);
-          setSelectedDegree(nextContext.degree);
-          setSelectedSpecialization(nextContext.specialization);
-          setActiveSemester(nextContext.semester);
+          setSelectedDegree((prev) => (prev.id === nextContext.degree.id ? prev : nextContext.degree));
+          setSelectedSpecialization((prev) =>
+            prev?.id === nextContext.specialization?.id ? prev : nextContext.specialization
+          );
+          setActiveSemester((prev) => (prev === nextContext.semester ? prev : nextContext.semester));
         }
       })
       .catch(() => {});
@@ -169,10 +162,8 @@ export default function App({ adminOnly = false }: AppProps) {
     };
   }, []);
 
-  const fetchCurriculumAndMaterials = () => {
-    const curSemesters = DEGREE_SEMESTERS[selectedDegree.id] || DEGREE_SEMESTERS['btech'];
-    setSemesters(curSemesters);
-
+  // Fetch degrees list once on mount (reduces redundant network calls on degree switch)
+  useEffect(() => {
     fetch('/api/curriculum/degrees')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -181,6 +172,11 @@ export default function App({ adminOnly = false }: AppProps) {
         }
       })
       .catch(() => {});
+  }, []);
+
+  const fetchCurriculumAndMaterials = useCallback(() => {
+    const curSemesters = DEGREE_SEMESTERS[selectedDegree.id] || DEGREE_SEMESTERS['btech'];
+    setSemesters(curSemesters);
 
     setNotesLoading(true);
     setNotesError('');
@@ -196,47 +192,82 @@ export default function App({ adminOnly = false }: AppProps) {
           setSemesters(data.semesters);
         }
       })
-      .catch((err: any) => {
+      .catch(async (err: any) => {
         setNotesError(err.message || 'Unable to sync study notes.');
-        const filteredSubs = ALL_SUBJECTS.filter((s) => s.degreeId === selectedDegree.id);
-        setSubjects(filteredSubs.length > 0 ? filteredSubs : ALL_SUBJECTS);
+        try {
+          const fallbackMod = await import('./data/curriculumData');
+          const filteredSubs = fallbackMod.ALL_SUBJECTS.filter((s) => s.degreeId === selectedDegree.id);
+          setSubjects(filteredSubs.length > 0 ? filteredSubs : fallbackMod.ALL_SUBJECTS);
+          setNotes(fallbackMod.ALL_NOTES.filter((n) => !n.degreeId || n.degreeId === selectedDegree.id));
+        } catch {
+          // ignore offline chunk error
+        }
       })
       .finally(() => setNotesLoading(false));
+  }, [selectedDegree.id, selectedSpecialization?.id, user?.token]);
 
-    setPyqsLoading(true);
-    setPyqsError('');
-    fetch(`/api/pyqs?degree=${selectedDegree.id}&specialization=${selectedSpecialization?.id || 'all'}`)
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load question papers.');
-        setPyqs(data.pyqs || []);
-      })
-      .catch((err: any) => {
-        setPyqsError(err.message || 'Unable to load previous year question papers.');
-        setPyqs([]);
-      })
-      .finally(() => setPyqsLoading(false));
+  const fetchPyqsIfNeeded = useCallback(
+    (force = false) => {
+      const pyqKey = `${selectedDegree.id}:${selectedSpecialization?.id || 'all'}`;
+      if (!force && loadedPyqKeyRef.current === pyqKey) return;
+      loadedPyqKeyRef.current = pyqKey;
+      setPyqsLoading(true);
+      setPyqsError('');
+      fetch(`/api/pyqs?degree=${selectedDegree.id}&specialization=${selectedSpecialization?.id || 'all'}`)
+        .then(async (res) => {
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Failed to load question papers.');
+          setPyqs(data.pyqs || []);
+        })
+        .catch((err: any) => {
+          loadedPyqKeyRef.current = '';
+          setPyqsError(err.message || 'Unable to load previous year question papers.');
+          setPyqs([]);
+        })
+        .finally(() => setPyqsLoading(false));
+    },
+    [selectedDegree.id, selectedSpecialization?.id]
+  );
 
-    // Fetch MongoDB-backed career roadmaps matching degree (fallback to static catalog)
-    const fallbackRoadmaps = ALL_CAREER_ROADMAPS.filter((r) => !r.degreeId || r.degreeId === selectedDegree.id);
+  // Lazy-fetch PYQs only when viewing PYQ Hub, Subject details, or AI Practice Paper
+  useEffect(() => {
+    if (activeTab === 'pyq-hub' || selectedSubject !== null || isAiPaperOpen) {
+      fetchPyqsIfNeeded(false);
+    }
+  }, [activeTab, selectedSubject, isAiPaperOpen, fetchPyqsIfNeeded]);
+
+  // Lazy-fetch Career Roadmaps only when viewing Roadmaps or Progress tab
+  useEffect(() => {
+    if (activeTab !== 'roadmaps' && activeTab !== 'progress') return;
+    if (loadedRoadmapDegreeRef.current === selectedDegree.id) return;
+    loadedRoadmapDegreeRef.current = selectedDegree.id;
     fetch(`/api/roadmaps?degree=${selectedDegree.id}`)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+      .then(async (data) => {
         if (Array.isArray(data?.roadmaps) && data.roadmaps.length > 0) {
           setRoadmaps(data.roadmaps);
         } else {
-          setRoadmaps(fallbackRoadmaps.length > 0 ? fallbackRoadmaps : ALL_CAREER_ROADMAPS);
+          const fallbackMod = await import('./data/curriculumData');
+          const filtered = fallbackMod.ALL_CAREER_ROADMAPS.filter((r) => !r.degreeId || r.degreeId === selectedDegree.id);
+          setRoadmaps(filtered.length > 0 ? filtered : fallbackMod.ALL_CAREER_ROADMAPS);
         }
       })
-      .catch(() => {
-        setRoadmaps(fallbackRoadmaps.length > 0 ? fallbackRoadmaps : ALL_CAREER_ROADMAPS);
+      .catch(async () => {
+        try {
+          const fallbackMod = await import('./data/curriculumData');
+          const filtered = fallbackMod.ALL_CAREER_ROADMAPS.filter((r) => !r.degreeId || r.degreeId === selectedDegree.id);
+          setRoadmaps(filtered.length > 0 ? filtered : fallbackMod.ALL_CAREER_ROADMAPS);
+        } catch {
+          // ignore
+        }
       });
-  };
+  }, [activeTab, selectedDegree.id]);
 
-  // Fetch and sync curriculum, notes, and PYQs when Degree, Branch, or Authenticated User changes
+  // Fetch and sync core curriculum & notes when Degree, Branch, or Authenticated User changes
   useEffect(() => {
+    loadedPyqKeyRef.current = '';
     fetchCurriculumAndMaterials();
-  }, [selectedDegree, selectedSpecialization, user?.token]);
+  }, [fetchCurriculumAndMaterials]);
 
   const handleOpenPyqPreview = (paper: PyqPaper) => {
     const mapped: Note = {
@@ -523,8 +554,11 @@ export default function App({ adminOnly = false }: AppProps) {
     setIsAiSummarizerOpen(true);
   };
 
-  // Filtered Subjects for active degree
-  const currentDegreeSubjects = subjects.filter((s) => !s.degreeId || s.degreeId === selectedDegree.id);
+  // Filtered Subjects for active degree (memoized to prevent needless child re-renders)
+  const currentDegreeSubjects = useMemo(
+    () => subjects.filter((s) => !s.degreeId || s.degreeId === selectedDegree.id),
+    [subjects, selectedDegree.id]
+  );
 
   if (!user) return null;
 
@@ -580,7 +614,7 @@ export default function App({ adminOnly = false }: AppProps) {
 
         {/* Dynamic Main Stage View */}
         <main className="flex-1 min-w-0 min-h-0 p-4 sm:p-6 lg:p-8 lg:overflow-y-auto">
-          <Suspense fallback={<div className="py-12 text-center text-xs font-semibold text-slate-500">Loading module...</div>}>
+          <Suspense fallback={<DashboardTabSkeleton />}>
           
           {/* TAB 1: Curriculum & Semester View */}
           {activeTab === 'curriculum' && (
@@ -723,7 +757,7 @@ export default function App({ adminOnly = false }: AppProps) {
               loading={pyqsLoading}
               error={pyqsError}
               onPreviewPyq={handleOpenPyqPreview}
-              onRetry={fetchCurriculumAndMaterials}
+              onRetry={() => fetchPyqsIfNeeded(true)}
               onOpenAiPaper={() => setIsAiPaperOpen(true)}
             />
           )}
@@ -833,16 +867,18 @@ export default function App({ adminOnly = false }: AppProps) {
       {/* ALL MODAL OVERLAYS */}
       <Suspense fallback={null}>
 
-      {/* Degree & Specialization Program Selector Modal */}
-      <DegreeSelectorModal
-        isOpen={isDegreeSelectorOpen}
-        onClose={() => setIsDegreeSelectorOpen(false)}
-        degrees={availableDegrees}
-        selectedDegree={selectedDegree}
-        selectedSpecialization={selectedSpecialization}
-        selectedSemester={activeSemester}
-        onApply={handleApplyDegree}
-      />
+      {/* Degree & Specialization Program Selector Modal (mounted lazily only when open) */}
+      {isDegreeSelectorOpen && (
+        <DegreeSelectorModal
+          isOpen={isDegreeSelectorOpen}
+          onClose={() => setIsDegreeSelectorOpen(false)}
+          degrees={availableDegrees}
+          selectedDegree={selectedDegree}
+          selectedSpecialization={selectedSpecialization}
+          selectedSemester={activeSemester}
+          onApply={handleApplyDegree}
+        />
+      )}
       
       {/* Subject Detail Modal */}
       {selectedSubject && (

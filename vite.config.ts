@@ -17,7 +17,8 @@ export default defineConfig(() => {
           manualChunks: {
             'react-vendor': ['react', 'react-dom', 'react-router-dom'],
             'monaco-vendor': ['@monaco-editor/react'],
-            'ui-vendor': ['lucide-react', 'motion']
+            'ui-vendor': ['lucide-react'],
+            'markdown-vendor': ['react-markdown', 'remark-gfm', 'highlight.js/lib/core']
           }
         }
       }

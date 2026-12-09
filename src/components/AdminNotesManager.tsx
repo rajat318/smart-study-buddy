@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, Edit3, Eye, FileUp, Loader2, Search, Trash2, X } from 'lucide-react';
-import { SUPPORTED_DEGREES } from '../data/curriculumData';
+import { SUPPORTED_DEGREES } from '../data/degreeCatalog';
 import { DegreeId, Subject } from '../types';
 
 interface PdfNote {

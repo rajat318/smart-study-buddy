@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { Degree, DegreeId, Subject } from '../types';
-import { SUPPORTED_DEGREES } from '../data/curriculumData';
+import { SUPPORTED_DEGREES } from '../data/degreeCatalog';
 
 const token = () => JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || '';
 const emptyForm = {

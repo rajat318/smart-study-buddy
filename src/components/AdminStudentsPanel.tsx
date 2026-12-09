@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Ban, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Search, Trash2 } from 'lucide-react';
 import { Degree, User } from '../types';
-import { SUPPORTED_DEGREES } from '../data/curriculumData';
+import { SUPPORTED_DEGREES } from '../data/degreeCatalog';
 
 const authHeaders = () => ({
   Authorization: `Bearer ${JSON.parse(localStorage.getItem('smart-study-buddy-user') || '{}').token || ''}`

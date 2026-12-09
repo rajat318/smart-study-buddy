@@ -17,7 +17,7 @@ import {
   FolderPlus
 } from 'lucide-react';
 import { Subject, Note, User, Degree, Specialization, DegreeId } from '../types';
-import { SUPPORTED_DEGREES, DEGREE_SEMESTERS } from '../data/curriculumData';
+import { SUPPORTED_DEGREES, DEGREE_SEMESTERS } from '../data/degreeCatalog';
 
 interface AdminPanelProps {
   user: User | null;

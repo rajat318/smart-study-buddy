@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { GraduationCap, LockKeyhole, Mail, UserRound } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { DegreeId, User as UserType } from '../types';
-import { DEGREE_SEMESTERS, SUPPORTED_DEGREES } from '../data/curriculumData';
+import { DEGREE_SEMESTERS, SUPPORTED_DEGREES } from '../data/degreeCatalog';
 
 const STORAGE_KEY = 'smart-study-buddy-user';
 
@@ -73,11 +73,23 @@ export const StudentLogin: React.FC = () => {
               semester
             };
 
-      const response = await fetch(endpoint, {
+      let response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+
+      // Handle Render Free cold-start / brief DB wakeup transparently with 1 short automatic retry
+      if (response.status === 503) {
+        setError('Server is waking up... retrying connection automatically.');
+        await new Promise((r) => setTimeout(r, 1800));
+        response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        setError('');
+      }
 
       const responseText = await response.text();
       let data: { user?: UserType; error?: string } = {};

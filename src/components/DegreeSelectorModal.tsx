@@ -13,7 +13,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { Degree, Specialization, DegreeId } from '../types';
-import { SUPPORTED_DEGREES } from '../data/curriculumData';
+import { SUPPORTED_DEGREES } from '../data/degreeCatalog';
 
 interface DegreeSelectorModalProps {
   isOpen: boolean;

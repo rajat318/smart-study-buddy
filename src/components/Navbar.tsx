@@ -18,7 +18,7 @@ import {
   Menu
 } from 'lucide-react';
 import { User, Degree, Specialization } from '../types';
-import { SUPPORTED_DEGREES } from '../data/curriculumData';
+import { SUPPORTED_DEGREES } from '../data/degreeCatalog';
 import { useTheme } from '../context/ThemeContext';
 
 interface NavbarProps {

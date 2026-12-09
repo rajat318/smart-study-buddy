@@ -20,7 +20,7 @@ import {
   X,
   XCircle
 } from 'lucide-react';
-import { SUPPORTED_DEGREES } from '../data/curriculumData';
+import { SUPPORTED_DEGREES } from '../data/degreeCatalog';
 import {
   AdminAuditLog,
   DegreeId,

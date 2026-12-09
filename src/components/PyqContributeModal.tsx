@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, FileUp, Loader2, ShieldCheck, X } from 'lucide-react';
-import { SUPPORTED_DEGREES } from '../data/curriculumData';
+import { SUPPORTED_DEGREES } from '../data/degreeCatalog';
 import { Degree, DegreeId, PyqContribution, PyqExamType, Subject } from '../types';
 
 interface PyqContributeModalProps {
