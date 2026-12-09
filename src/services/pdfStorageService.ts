@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Request, Response } from 'express';
 import mongoose from 'mongoose';
 
-export type PdfBucketName = 'academic_pdfs' | 'quarantine_pdfs';
+export type PdfBucketName = 'academic_pdfs' | 'quarantine_pdfs' | 'support_attachments';
 
 const getGridFsBucket = (bucketName: PdfBucketName) => {
   if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
@@ -73,10 +73,11 @@ export const deleteGridFsFile = async (bucketName: PdfBucketName, rawKey: string
   }
 };
 
-export const savePdfBufferToGridFs = async (
+export const saveBinaryBufferToGridFs = async (
   bucketName: PdfBucketName,
   rawKey: string,
   buffer: Buffer,
+  contentType = 'application/octet-stream',
   metadata: Record<string, any> = {}
 ): Promise<string> => {
   const filename = normalizeStorageKey(rawKey);
@@ -91,7 +92,7 @@ export const savePdfBufferToGridFs = async (
   return new Promise((resolve, reject) => {
     const uploadStream = bucket.openUploadStream(filename, {
       metadata: {
-        contentType: 'application/pdf',
+        contentType,
         ...metadata,
         storedAt: new Date().toISOString()
       }
@@ -103,6 +104,13 @@ export const savePdfBufferToGridFs = async (
     uploadStream.end(buffer);
   });
 };
+
+export const savePdfBufferToGridFs = async (
+  bucketName: PdfBucketName,
+  rawKey: string,
+  buffer: Buffer,
+  metadata: Record<string, any> = {}
+): Promise<string> => saveBinaryBufferToGridFs(bucketName, rawKey, buffer, 'application/pdf', metadata);
 
 export const readPdfBufferFromGridFs = async (
   bucketName: PdfBucketName,
@@ -143,6 +151,7 @@ export const streamGridFsFileToResponse = async (
     downloadName?: string;
     forceDownload?: boolean;
     isPrivate?: boolean;
+    contentType?: string;
   } = {}
 ): Promise<boolean> => {
   const fileMeta = await findGridFsFile(bucketName, rawKey);
@@ -150,13 +159,18 @@ export const streamGridFsFileToResponse = async (
 
   const bucket = getGridFsBucket(bucketName);
   const total = fileMeta.length;
+  const resolvedContentType =
+    options.contentType ||
+    (typeof fileMeta.metadata?.contentType === 'string' && fileMeta.metadata.contentType) ||
+    'application/pdf';
   const cleanName = path
     .basename(options.downloadName || fileMeta.filename || 'document.pdf')
     .replace(/["\r\n]/g, '');
   const disposition = `${options.forceDownload ? 'attachment' : 'inline'}; filename="${cleanName}"`;
 
-  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Type', resolvedContentType);
   res.setHeader('Content-Disposition', disposition);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader(
     'Cache-Control',

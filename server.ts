@@ -20,10 +20,12 @@ import {
 } from './src/utils/pdfUtils';
 import {
   deleteGridFsFile,
+  findGridFsFile,
   listGridFsFilenames,
   migrateLocalFileToGridFsIfNeeded,
   moveGridFsFile,
   readPdfBufferFromGridFs,
+  saveBinaryBufferToGridFs,
   savePdfBufferToGridFs,
   streamGridFsFileToResponse
 } from './src/services/pdfStorageService';
@@ -71,7 +73,11 @@ import {
   PyqAiVerificationResult,
   PyqContributionStatus,
   PyqExamType,
-  PyqSourceType
+  PyqSourceType,
+  SupportTicketCategory,
+  SupportTicketPriority,
+  SupportTicketStatus,
+  FeedbackType
 } from './src/types';
 import { generateCareerGuidance, getAcademicRoadmap } from './src/controllers/careerController';
 import {
@@ -95,8 +101,12 @@ import {
   ResourceModel,
   RoadmapProgressModel,
   SemesterConfigModel,
+  StudentFeedbackModel,
+  StudentNotificationModel,
   StudyPlanModel,
   SubjectModel,
+  SupportMessageModel,
+  SupportTicketModel,
   TodoModel,
   UserApplicationModel
 } from './src/models/schemas';
@@ -8019,6 +8029,935 @@ Generate coldEmailSubject, coldEmailBody (<=120 words), formal coverLetter (250-
   } catch (err: any) {
     console.error('AI Cover Letter Error:', err?.message || err);
     return handleAiErrorResponse(res, err, 'Failed to generate cover letter.');
+  }
+});
+
+// ==========================================
+// 9B. HELP, SUPPORT TICKETS, FEEDBACK & IN-APP NOTIFICATIONS
+// ==========================================
+
+const MAX_SUPPORT_IMAGE_BYTES = 5 * 1024 * 1024;
+const VALID_SUPPORT_CATEGORIES: SupportTicketCategory[] = [
+  'Technical issue',
+  'Login or account issue',
+  'Academic content issue',
+  'AI-related issue',
+  'PDF or PYQ issue',
+  'Feature request',
+  'General support'
+];
+const VALID_SUPPORT_STATUSES: SupportTicketStatus[] = [
+  'Open',
+  'In Progress',
+  'Awaiting Student Response',
+  'Resolved',
+  'Closed'
+];
+const VALID_SUPPORT_PRIORITIES: SupportTicketPriority[] = ['Low', 'Medium', 'High', 'Urgent'];
+const VALID_FEEDBACK_TYPES: FeedbackType[] = ['overall_review', 'module_feedback', 'feature_request'];
+
+const supportImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_SUPPORT_IMAGE_BYTES },
+  fileFilter: (_req, file, callback) => {
+    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+    const allowedExts = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!allowedMimes.has((file.mimetype || '').toLowerCase()) || !allowedExts.has(ext)) {
+      callback(new Error('Only safe raster images (PNG, JPEG, WebP) up to 5 MB are allowed.'));
+      return;
+    }
+    callback(null, true);
+  }
+});
+
+const handleSupportImageUpload = (
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) => {
+  supportImageUpload.single('screenshot')(req, res, (err: any) => {
+    if (err) {
+      const message =
+        err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+          ? 'Screenshot exceeds maximum allowed size of 5 MB.'
+          : err?.message || 'Invalid screenshot attachment.';
+      return res.status(400).json({ error: message });
+    }
+    next();
+  });
+};
+
+const inspectImageBuffer = (
+  buffer: Buffer
+): { valid: boolean; mimeType?: 'image/png' | 'image/jpeg' | 'image/webp'; ext?: string; reason?: string } => {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 32) {
+    return { valid: false, reason: 'Uploaded image is empty or corrupted.' };
+  }
+  if (buffer.length > MAX_SUPPORT_IMAGE_BYTES) {
+    return { valid: false, reason: 'Uploaded image exceeds the 5 MB size limit.' };
+  }
+  const headText = buffer.subarray(0, Math.min(256, buffer.length)).toString('utf8').toLowerCase();
+  if (headText.includes('<svg') || headText.includes('<html') || headText.includes('<script') || headText.includes('<!doctype')) {
+    return { valid: false, reason: 'SVG/HTML payloads are blocked for security. Upload a PNG, JPEG, or WebP screenshot.' };
+  }
+  const isPng =
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a;
+  if (isPng) return { valid: true, mimeType: 'image/png', ext: '.png' };
+
+  const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  if (isJpeg) return { valid: true, mimeType: 'image/jpeg', ext: '.jpg' };
+
+  const isWebp =
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+  if (isWebp) return { valid: true, mimeType: 'image/webp', ext: '.webp' };
+
+  return { valid: false, reason: 'Invalid image file signature. Only authentic PNG, JPEG, and WebP screenshots are accepted.' };
+};
+
+const supportWriteHits = new Map<string, number[]>();
+const supportWriteLimiter = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const actorKey = String((req as any).user?.id || req.ip || 'anon');
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const recent = (supportWriteHits.get(actorKey) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= 25) {
+    return res.status(429).json({ error: 'Too many support submissions in a short window. Please wait a few minutes.' });
+  }
+  recent.push(now);
+  supportWriteHits.set(actorKey, recent);
+  next();
+};
+
+const storeValidatedSupportScreenshot = async (
+  file: Express.Multer.File | undefined,
+  ownerUserId: string,
+  kind: 'ticket' | 'feedback'
+) => {
+  if (!file) return undefined;
+  const check = inspectImageBuffer(file.buffer);
+  if (!check.valid || !check.mimeType || !check.ext) {
+    throw Object.assign(new Error(check.reason || 'Invalid screenshot.'), { statusCode: 400 });
+  }
+  const safeBase = path
+    .basename(file.originalname || `screenshot${check.ext}`, path.extname(file.originalname || ''))
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .slice(0, 40) || 'screenshot';
+  const fileKey = `sup-${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeBase}${check.ext}`;
+  await saveBinaryBufferToGridFs('support_attachments', fileKey, file.buffer, check.mimeType, {
+    userId: ownerUserId,
+    kind,
+    originalName: sanitizeAcademicText(file.originalname || `screenshot${check.ext}`, 120)
+  });
+  return {
+    fileKey,
+    originalName: sanitizeAcademicText(file.originalname || `screenshot${check.ext}`, 120),
+    mimeType: check.mimeType,
+    sizeBytes: file.buffer.length,
+    uploadedAt: new Date().toISOString()
+  };
+};
+
+const generateUniqueTicketNumber = async (): Promise<string> => {
+  const now = new Date();
+  const datePart = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  for (let i = 0; i < 6; i++) {
+    const rand = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const candidate = `TKT-${datePart}-${rand}`;
+    const exists = await SupportTicketModel.exists({ ticketNumber: candidate });
+    if (!exists) return candidate;
+  }
+  return `TKT-${datePart}-${Date.now().toString().slice(-5)}`;
+};
+
+const createStudentNotification = async (entry: {
+  userId: string;
+  type: 'ticket_reply' | 'ticket_status' | 'ticket_resolved' | 'ticket_followup';
+  title: string;
+  message: string;
+  ticketId?: string;
+  ticketNumber?: string;
+}) => {
+  try {
+    await StudentNotificationModel.create({
+      id: `notif-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      userId: entry.userId,
+      type: entry.type,
+      title: sanitizeAcademicText(entry.title, 140),
+      message: sanitizeAcademicText(entry.message, 320),
+      ticketId: entry.ticketId,
+      ticketNumber: entry.ticketNumber,
+      isRead: false,
+      createdAt: new Date().toISOString()
+    });
+  } catch (err) {
+    console.warn('Non-blocking notification creation failure:', err);
+  }
+};
+
+// Private JWT-gated Support Attachment Download/Preview
+app.get('/api/support/attachments/:fileKey', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const rawKey = String(req.params.fileKey || '').trim();
+    if (!/^[a-zA-Z0-9._-]+$/.test(rawKey)) {
+      return res.status(400).json({ error: 'Invalid attachment identifier.' });
+    }
+    const meta = await findGridFsFile('support_attachments', rawKey);
+    if (!meta) {
+      return res.status(404).json({ error: 'Attachment not found.' });
+    }
+    const authUser = (req as any).user;
+    if (authUser.role !== 'admin' && String(meta.metadata?.userId || '') !== String(authUser.id)) {
+      return res.status(403).json({ error: 'Access denied. Support attachments are strictly private.' });
+    }
+    const ok = await streamGridFsFileToResponse(req, res, 'support_attachments', rawKey, {
+      downloadName: String(meta.metadata?.originalName || rawKey),
+      isPrivate: true,
+      contentType: String(meta.metadata?.contentType || 'image/png')
+    });
+    if (!ok) {
+      return res.status(404).json({ error: 'Attachment stream unavailable.' });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to retrieve attachment.' });
+  }
+});
+
+// Student: Create Support Ticket
+app.post('/api/support/tickets', authenticateToken, supportWriteLimiter, handleSupportImageUpload, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const subject = sanitizeAcademicText(req.body?.subject, 160);
+    const category = String(req.body?.category || 'General support') as SupportTicketCategory;
+    const relatedModule = sanitizeAcademicText(req.body?.relatedModule, 80) || 'General Platform';
+    const description = sanitizeAcademicText(req.body?.description, 3500);
+
+    if (!subject || subject.length < 4) {
+      return res.status(400).json({ error: 'Ticket subject must be at least 4 characters.' });
+    }
+    if (!VALID_SUPPORT_CATEGORIES.includes(category)) {
+      return res.status(400).json({ error: 'Invalid support ticket category selected.' });
+    }
+    if (!description || description.length < 12) {
+      return res.status(400).json({ error: 'Please describe your issue or request in at least 12 characters.' });
+    }
+
+    // Duplicate ticket guard within last 3 minutes
+    const threeMinutesAgo = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+    const recentDuplicate = await SupportTicketModel.findOne({
+      userId: authUser.id,
+      subject,
+      category,
+      description,
+      createdAt: { $gte: threeMinutesAgo }
+    }).lean();
+    if (recentDuplicate) {
+      return res.status(409).json({
+        error: `A matching ticket (${recentDuplicate.ticketNumber}) was already submitted moments ago.`,
+        ticketNumber: recentDuplicate.ticketNumber,
+        ticketId: recentDuplicate.id
+      });
+    }
+
+    const attachment = await storeValidatedSupportScreenshot(req.file, authUser.id, 'ticket');
+    const profile = (await PlatformUserModel.findOne(
+      { id: authUser.id },
+      { name: 1, email: 1, degreeId: 1, semester: 1, bcaSemester: 1 }
+    ).lean()) as any;
+
+    const nowIso = new Date().toISOString();
+    const ticketId = `ticket-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const ticketNumber = await generateUniqueTicketNumber();
+    const senderName = sanitizeAcademicText(profile?.name || authUser.email?.split('@')[0] || 'Student', 80);
+
+    const createdTicket = await SupportTicketModel.create({
+      id: ticketId,
+      ticketNumber,
+      userId: authUser.id,
+      userName: senderName,
+      userEmail: profile?.email || authUser.email,
+      degreeId: profile?.degreeId,
+      semester: Number(profile?.semester || profile?.bcaSemester || 1),
+      subject,
+      category,
+      relatedModule,
+      description,
+      status: 'Open',
+      priority: 'Medium',
+      attachment,
+      messageCount: 1,
+      lastMessageAt: nowIso,
+      lastReplyByRole: 'student',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    await SupportMessageModel.create({
+      id: `smsg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      ticketId,
+      senderId: authUser.id,
+      senderName,
+      senderRole: 'student',
+      message: description,
+      attachment,
+      createdAt: nowIso
+    });
+
+    return res.status(201).json({ ticket: createdTicket.toJSON() });
+  } catch (err: any) {
+    const code = Number(err?.statusCode) || 500;
+    return res.status(code).json({ error: err?.message || 'Failed to create support ticket.' });
+  }
+});
+
+// Student: List Own Support Tickets
+app.get('/api/support/tickets', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const query: Record<string, any> = { userId: authUser.id };
+    const status = String(req.query.status || '').trim();
+    if (status && status !== 'all' && VALID_SUPPORT_STATUSES.includes(status as SupportTicketStatus)) {
+      query.status = status;
+    }
+    const docs = await SupportTicketModel.find(query).sort({ lastMessageAt: -1 }).lean();
+    const paginated = applyOptionalPagination(docs, req.query as Record<string, any>);
+    return res.json({ tickets: paginated, total: docs.length });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load support tickets.' });
+  }
+});
+
+// Student: Get Single Own Support Ticket + Thread Messages
+app.get('/api/support/tickets/:id', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const ticket = (await SupportTicketModel.findOne({ id: req.params.id }).lean()) as any;
+    if (!ticket) {
+      return res.status(404).json({ error: 'Support ticket not found.' });
+    }
+    if (authUser.role !== 'admin' && String(ticket.userId) !== String(authUser.id)) {
+      return res.status(403).json({ error: 'Access denied. You can only view your own support tickets.' });
+    }
+    const messages = await SupportMessageModel.find({ ticketId: ticket.id }).sort({ createdAt: 1 }).lean();
+    return res.json({ ticket, messages });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load ticket conversation.' });
+  }
+});
+
+// Student: Send Follow-up Message on Own Ticket
+app.post('/api/support/tickets/:id/messages', authenticateToken, supportWriteLimiter, handleSupportImageUpload, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const ticket = await SupportTicketModel.findOne({ id: req.params.id });
+    if (!ticket) {
+      return res.status(404).json({ error: 'Support ticket not found.' });
+    }
+    if (String(ticket.userId) !== String(authUser.id)) {
+      return res.status(403).json({ error: 'Access denied. You cannot post to another student ticket.' });
+    }
+    if (ticket.status === 'Closed' || ticket.status === 'Resolved') {
+      return res.status(400).json({ error: 'This ticket is resolved/closed. Please reopen the ticket first to continue.' });
+    }
+
+    const messageText = sanitizeAcademicText(req.body?.message, 3000);
+    if (!messageText || messageText.length < 2) {
+      return res.status(400).json({ error: 'Follow-up message cannot be empty.' });
+    }
+    const attachment = await storeValidatedSupportScreenshot(req.file, authUser.id, 'ticket');
+    const profile = (await PlatformUserModel.findOne({ id: authUser.id }, { name: 1 }).lean()) as any;
+    const senderName = sanitizeAcademicText(profile?.name || ticket.userName || 'Student', 80);
+    const nowIso = new Date().toISOString();
+
+    const createdMsg = await SupportMessageModel.create({
+      id: `smsg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      ticketId: ticket.id,
+      senderId: authUser.id,
+      senderName,
+      senderRole: 'student',
+      message: messageText,
+      attachment,
+      createdAt: nowIso
+    });
+
+    ticket.status = ticket.status === 'Awaiting Student Response' ? 'In Progress' : ticket.status;
+    ticket.messageCount = (ticket.messageCount || 1) + 1;
+    ticket.lastMessageAt = nowIso;
+    ticket.lastReplyByRole = 'student';
+    ticket.updatedAt = nowIso;
+    await ticket.save();
+
+    return res.status(201).json({ ticket: ticket.toJSON(), message: createdMsg.toJSON() });
+  } catch (err: any) {
+    const code = Number(err?.statusCode) || 500;
+    return res.status(code).json({ error: err?.message || 'Failed to send follow-up message.' });
+  }
+});
+
+// Student: Reopen Own Resolved/Closed Ticket
+app.post('/api/support/tickets/:id/reopen', authenticateToken, supportWriteLimiter, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const ticket = await SupportTicketModel.findOne({ id: req.params.id });
+    if (!ticket) {
+      return res.status(404).json({ error: 'Support ticket not found.' });
+    }
+    if (String(ticket.userId) !== String(authUser.id)) {
+      return res.status(403).json({ error: 'Access denied. You can only reopen your own tickets.' });
+    }
+    if (ticket.status !== 'Resolved' && ticket.status !== 'Closed') {
+      return res.status(400).json({ error: 'Only Resolved or Closed tickets can be reopened.' });
+    }
+
+    const reason = sanitizeAcademicText(req.body?.reason, 1200) || 'Student reopened the ticket for further assistance.';
+    const nowIso = new Date().toISOString();
+    ticket.status = 'Open';
+    ticket.resolvedAt = undefined;
+    ticket.messageCount = (ticket.messageCount || 1) + 1;
+    ticket.lastMessageAt = nowIso;
+    ticket.lastReplyByRole = 'student';
+    ticket.updatedAt = nowIso;
+    await ticket.save();
+
+    const createdMsg = await SupportMessageModel.create({
+      id: `smsg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      ticketId: ticket.id,
+      senderId: authUser.id,
+      senderName: ticket.userName || 'Student',
+      senderRole: 'student',
+      message: `[Ticket Reopened] ${reason}`,
+      createdAt: nowIso
+    });
+
+    return res.json({ ticket: ticket.toJSON(), message: createdMsg.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to reopen support ticket.' });
+  }
+});
+
+// Student: Submit Review, Module Feedback, or Feature Suggestion
+app.post('/api/feedback', authenticateToken, supportWriteLimiter, handleSupportImageUpload, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const feedbackType = String(req.body?.feedbackType || 'overall_review') as FeedbackType;
+    if (!VALID_FEEDBACK_TYPES.includes(feedbackType)) {
+      return res.status(400).json({ error: 'Invalid feedback type.' });
+    }
+
+    const rawRating = req.body?.rating !== undefined && req.body?.rating !== '' ? Number(req.body.rating) : undefined;
+    if (feedbackType === 'overall_review' && (!rawRating || !Number.isInteger(rawRating) || rawRating < 1 || rawRating > 5)) {
+      return res.status(400).json({ error: 'Please select a star rating from 1 to 5.' });
+    }
+    if (rawRating !== undefined && (!Number.isInteger(rawRating) || rawRating < 1 || rawRating > 5)) {
+      return res.status(400).json({ error: 'Rating must be an integer between 1 and 5.' });
+    }
+
+    const relatedModule = sanitizeAcademicText(req.body?.relatedModule, 80) || 'Overall Platform';
+    const title = sanitizeAcademicText(req.body?.title, 140);
+    const comment = sanitizeAcademicText(req.body?.comment, 2500);
+    if (!comment || comment.length < 6) {
+      return res.status(400).json({ error: 'Please write at least 6 characters of feedback.' });
+    }
+    const allowPublicShowcase =
+      req.body?.allowPublicShowcase === true || req.body?.allowPublicShowcase === 'true';
+
+    const profile = (await PlatformUserModel.findOne(
+      { id: authUser.id },
+      { name: 1, degreeId: 1, semester: 1, bcaSemester: 1 }
+    ).lean()) as any;
+    const userName = sanitizeAcademicText(profile?.name || authUser.email?.split('@')[0] || 'Student', 80);
+    const attachment = await storeValidatedSupportScreenshot(req.file, authUser.id, 'feedback');
+    const nowIso = new Date().toISOString();
+
+    if (feedbackType === 'overall_review') {
+      // Update single per-student overall review without inflating total review counts/averages
+      const existing = await StudentFeedbackModel.findOne({
+        userId: authUser.id,
+        feedbackType: 'overall_review'
+      });
+      if (existing) {
+        existing.rating = rawRating;
+        existing.comment = comment;
+        existing.title = title || existing.title;
+        existing.relatedModule = 'Overall Platform';
+        existing.allowPublicShowcase = allowPublicShowcase;
+        existing.userName = userName;
+        existing.degreeId = profile?.degreeId;
+        existing.semester = Number(profile?.semester || profile?.bcaSemester || 1);
+        if (attachment) existing.attachment = attachment;
+        existing.updatedAt = nowIso;
+        await existing.save();
+        return res.json({ feedback: existing.toJSON(), updatedExisting: true });
+      }
+    } else {
+      // Prevent accidental double-click duplicates within 2 minutes
+      const twoMinAgo = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+      const dup = await StudentFeedbackModel.findOne({
+        userId: authUser.id,
+        feedbackType,
+        relatedModule,
+        comment,
+        createdAt: { $gte: twoMinAgo }
+      }).lean();
+      if (dup) {
+        return res.status(409).json({ error: 'This feedback was already submitted moments ago.' });
+      }
+    }
+
+    const created = await StudentFeedbackModel.create({
+      id: `fb-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      userId: authUser.id,
+      userName,
+      degreeId: profile?.degreeId,
+      semester: Number(profile?.semester || profile?.bcaSemester || 1),
+      feedbackType,
+      rating: rawRating,
+      title,
+      relatedModule,
+      comment,
+      allowPublicShowcase,
+      attachment,
+      adminStatus: 'New',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    return res.status(201).json({ feedback: created.toJSON(), updatedExisting: false });
+  } catch (err: any) {
+    const code = Number(err?.statusCode) || 500;
+    return res.status(code).json({ error: err?.message || 'Failed to submit feedback.' });
+  }
+});
+
+// Student: View Own Feedback History & Current Overall Review
+app.get('/api/feedback/my', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const items = await StudentFeedbackModel.find({ userId: authUser.id }).sort({ updatedAt: -1 }).lean();
+    const overallReview = items.find((f: any) => f.feedbackType === 'overall_review') || null;
+    return res.json({ overallReview, items });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load your feedback history.' });
+  }
+});
+
+// Student: Notifications (Unread + History)
+app.get('/api/notifications', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const limit = Math.min(60, Math.max(1, Number(req.query.limit) || 25));
+    const [notifications, unreadCount] = await Promise.all([
+      StudentNotificationModel.find({ userId: authUser.id }).sort({ createdAt: -1 }).limit(limit).lean(),
+      StudentNotificationModel.countDocuments({ userId: authUser.id, isRead: false })
+    ]);
+    return res.json({ notifications, unreadCount });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load notifications.' });
+  }
+});
+
+app.patch('/api/notifications/:id/read', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const notif = await StudentNotificationModel.findOne({ id: req.params.id });
+    if (!notif) {
+      return res.status(404).json({ error: 'Notification not found.' });
+    }
+    if (String(notif.userId) !== String(authUser.id)) {
+      return res.status(403).json({ error: 'Access denied.' });
+    }
+    if (!notif.isRead) {
+      notif.isRead = true;
+      notif.readAt = new Date().toISOString();
+      await notif.save();
+    }
+    const unreadCount = await StudentNotificationModel.countDocuments({ userId: authUser.id, isRead: false });
+    return res.json({ notification: notif.toJSON(), unreadCount });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to mark notification as read.' });
+  }
+});
+
+app.post('/api/notifications/read-all', authenticateToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    await StudentNotificationModel.updateMany(
+      { userId: authUser.id, isRead: false },
+      { $set: { isRead: true, readAt: new Date().toISOString() } }
+    );
+    return res.json({ success: true, unreadCount: 0 });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to mark notifications as read.' });
+  }
+});
+
+// Admin: Support Tickets Queue + Real Issue Aggregations
+app.get('/api/admin/support/tickets', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { category, status, priority, search, dateFrom, dateTo } = req.query as Record<string, string>;
+    const mongoQuery: Record<string, any> = {};
+    if (category && category !== 'all') mongoQuery.category = category;
+    if (status && status !== 'all') mongoQuery.status = status;
+    if (priority && priority !== 'all') mongoQuery.priority = priority;
+    if (dateFrom || dateTo) {
+      mongoQuery.createdAt = {};
+      if (dateFrom) mongoQuery.createdAt.$gte = new Date(dateFrom).toISOString();
+      if (dateTo) {
+        const end = new Date(dateTo);
+        end.setUTCHours(23, 59, 59, 999);
+        mongoQuery.createdAt.$lte = end.toISOString();
+      }
+    }
+
+    const [filteredDocs, allForSummary] = await Promise.all([
+      SupportTicketModel.find(mongoQuery).sort({ lastMessageAt: -1 }).lean(),
+      SupportTicketModel.find({}, { status: 1, category: 1, relatedModule: 1, priority: 1 }).lean()
+    ]);
+
+    const qLower = String(search || '').trim().toLowerCase();
+    const matched = qLower
+      ? filteredDocs.filter((t: any) =>
+          [t.ticketNumber, t.subject, t.description, t.userName, t.userEmail, t.relatedModule, t.category]
+            .filter(Boolean)
+            .some((field) => String(field).toLowerCase().includes(qLower))
+        )
+      : filteredDocs;
+
+    const categoryCounts: Record<string, number> = {};
+    const moduleCounts: Record<string, number> = {};
+    let openCount = 0;
+    let inProgressCount = 0;
+    let awaitingStudentCount = 0;
+    let resolvedCount = 0;
+    let closedCount = 0;
+    for (const t of allForSummary as any[]) {
+      if (t.status === 'Open') openCount += 1;
+      else if (t.status === 'In Progress') inProgressCount += 1;
+      else if (t.status === 'Awaiting Student Response') awaitingStudentCount += 1;
+      else if (t.status === 'Resolved') resolvedCount += 1;
+      else if (t.status === 'Closed') closedCount += 1;
+      categoryCounts[t.category] = (categoryCounts[t.category] || 0) + 1;
+      moduleCounts[t.relatedModule] = (moduleCounts[t.relatedModule] || 0) + 1;
+    }
+
+    const topCategories = Object.entries(categoryCounts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([name, count]) => ({ name, count }));
+    const topModules = Object.entries(moduleCounts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([name, count]) => ({ name, count }));
+
+    const paginated = applyOptionalPagination(matched, req.query as Record<string, any>);
+    return res.json({
+      tickets: paginated,
+      total: matched.length,
+      stats: {
+        totalTickets: allForSummary.length,
+        openCount,
+        inProgressCount,
+        awaitingStudentCount,
+        resolvedCount,
+        closedCount,
+        topCategories,
+        topModules
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to fetch admin support queue.' });
+  }
+});
+
+app.get('/api/admin/support/tickets/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const ticket = (await SupportTicketModel.findOne({ id: req.params.id }).lean()) as any;
+    if (!ticket) return res.status(404).json({ error: 'Support ticket not found.' });
+    const messages = await SupportMessageModel.find({ ticketId: ticket.id }).sort({ createdAt: 1 }).lean();
+    return res.json({ ticket, messages });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load support ticket details.' });
+  }
+});
+
+app.post('/api/admin/support/tickets/:id/reply', verifyAdminToken, handleSupportImageUpload, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const authUser = (req as any).user;
+    const ticket = await SupportTicketModel.findOne({ id: req.params.id });
+    if (!ticket) return res.status(404).json({ error: 'Support ticket not found.' });
+
+    const messageText = sanitizeAcademicText(req.body?.message, 3500);
+    if (!messageText || messageText.length < 2) {
+      return res.status(400).json({ error: 'Reply message cannot be empty.' });
+    }
+    const requestedStatus = req.body?.status ? String(req.body.status) as SupportTicketStatus : undefined;
+    if (requestedStatus && !VALID_SUPPORT_STATUSES.includes(requestedStatus)) {
+      return res.status(400).json({ error: 'Invalid target ticket status.' });
+    }
+    const requestedPriority = req.body?.priority ? String(req.body.priority) as SupportTicketPriority : undefined;
+    if (requestedPriority && !VALID_SUPPORT_PRIORITIES.includes(requestedPriority)) {
+      return res.status(400).json({ error: 'Invalid ticket priority.' });
+    }
+
+    const attachment = await storeValidatedSupportScreenshot(req.file, authUser.id, 'ticket');
+    const nowIso = new Date().toISOString();
+
+    const replyMsg = await SupportMessageModel.create({
+      id: `smsg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      ticketId: ticket.id,
+      senderId: authUser.id || 'admin',
+      senderName: 'Faculty Support Team',
+      senderRole: 'admin',
+      message: messageText,
+      attachment,
+      createdAt: nowIso
+    });
+
+    const nextStatus: SupportTicketStatus =
+      requestedStatus || (ticket.status === 'Open' || ticket.status === 'In Progress' ? 'Awaiting Student Response' : ticket.status);
+    ticket.status = nextStatus;
+    if (requestedPriority) ticket.priority = requestedPriority;
+    if (nextStatus === 'Resolved' || nextStatus === 'Closed') {
+      ticket.resolvedAt = nowIso;
+    } else {
+      ticket.resolvedAt = undefined;
+    }
+    ticket.messageCount = (ticket.messageCount || 1) + 1;
+    ticket.lastMessageAt = nowIso;
+    ticket.lastReplyByRole = 'admin';
+    ticket.updatedAt = nowIso;
+    await ticket.save();
+
+    const notifType =
+      nextStatus === 'Resolved'
+        ? 'ticket_resolved'
+        : nextStatus === 'Awaiting Student Response'
+          ? 'ticket_followup'
+          : 'ticket_reply';
+    await createStudentNotification({
+      userId: ticket.userId,
+      type: notifType,
+      title:
+        nextStatus === 'Resolved'
+          ? `Ticket ${ticket.ticketNumber} resolved`
+          : nextStatus === 'Awaiting Student Response'
+            ? `Action needed on ${ticket.ticketNumber}`
+            : `Support replied to ${ticket.ticketNumber}`,
+      message: messageText.slice(0, 180),
+      ticketId: ticket.id,
+      ticketNumber: ticket.ticketNumber
+    });
+
+    await recordAdminAudit(req, {
+      action: 'SUPPORT_TICKET_REPLY',
+      entityType: 'support_ticket',
+      entityId: ticket.id,
+      targetLabel: `${ticket.ticketNumber}: ${ticket.subject}`,
+      details: `Replied & set status=${nextStatus}, priority=${ticket.priority}`
+    });
+
+    return res.status(201).json({ ticket: ticket.toJSON(), message: replyMsg.toJSON() });
+  } catch (err: any) {
+    const code = Number(err?.statusCode) || 500;
+    return res.status(code).json({ error: err?.message || 'Failed to reply to support ticket.' });
+  }
+});
+
+app.patch('/api/admin/support/tickets/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const ticket = await SupportTicketModel.findOne({ id: req.params.id });
+    if (!ticket) return res.status(404).json({ error: 'Support ticket not found.' });
+
+    const prevStatus = ticket.status;
+    const prevPriority = ticket.priority;
+    const nextStatus = req.body?.status ? String(req.body.status) as SupportTicketStatus : undefined;
+    const nextPriority = req.body?.priority ? String(req.body.priority) as SupportTicketPriority : undefined;
+    const noteText = sanitizeAcademicText(req.body?.note, 1500);
+
+    if (nextStatus && !VALID_SUPPORT_STATUSES.includes(nextStatus)) {
+      return res.status(400).json({ error: 'Invalid status.' });
+    }
+    if (nextPriority && !VALID_SUPPORT_PRIORITIES.includes(nextPriority)) {
+      return res.status(400).json({ error: 'Invalid priority.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    if (nextStatus) {
+      ticket.status = nextStatus;
+      if (nextStatus === 'Resolved' || nextStatus === 'Closed') {
+        ticket.resolvedAt = nowIso;
+      } else {
+        ticket.resolvedAt = undefined;
+      }
+    }
+    if (nextPriority) ticket.priority = nextPriority;
+    ticket.updatedAt = nowIso;
+
+    if (noteText) {
+      await SupportMessageModel.create({
+        id: `smsg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        ticketId: ticket.id,
+        senderId: (req as any).user?.id || 'admin',
+        senderName: 'Faculty Support Team',
+        senderRole: 'admin',
+        message: noteText,
+        createdAt: nowIso
+      });
+      ticket.messageCount = (ticket.messageCount || 1) + 1;
+      ticket.lastMessageAt = nowIso;
+      ticket.lastReplyByRole = 'admin';
+    }
+    await ticket.save();
+
+    if (nextStatus && nextStatus !== prevStatus) {
+      const notifType =
+        nextStatus === 'Resolved'
+          ? 'ticket_resolved'
+          : nextStatus === 'Awaiting Student Response'
+            ? 'ticket_followup'
+            : 'ticket_status';
+      await createStudentNotification({
+        userId: ticket.userId,
+        type: notifType,
+        title: `Ticket ${ticket.ticketNumber} is now ${nextStatus}`,
+        message: noteText || `Status updated from ${prevStatus} to ${nextStatus}.`,
+        ticketId: ticket.id,
+        ticketNumber: ticket.ticketNumber
+      });
+    }
+
+    await recordAdminAudit(req, {
+      action: 'SUPPORT_TICKET_UPDATE',
+      entityType: 'support_ticket',
+      entityId: ticket.id,
+      targetLabel: `${ticket.ticketNumber}: ${ticket.subject}`,
+      details: `status=${ticket.status} (was ${prevStatus}), priority=${ticket.priority} (was ${prevPriority})`
+    });
+
+    return res.json({ ticket: ticket.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to update support ticket.' });
+  }
+});
+
+// Admin: Feedback, Ratings Analytics & Feature Suggestions
+app.get('/api/admin/support/feedback', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const { feedbackType, relatedModule, adminStatus, search } = req.query as Record<string, string>;
+    const allDocs = await StudentFeedbackModel.find().sort({ updatedAt: -1 }).lean();
+
+    const overallReviews = allDocs.filter((d: any) => d.feedbackType === 'overall_review' && typeof d.rating === 'number');
+    const ratingDistribution: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let ratingSum = 0;
+    for (const r of overallReviews as any[]) {
+      const stars = Math.min(5, Math.max(1, Math.round(Number(r.rating))));
+      ratingDistribution[stars] = (ratingDistribution[stars] || 0) + 1;
+      ratingSum += stars;
+    }
+    const averageRating = overallReviews.length > 0 ? Number((ratingSum / overallReviews.length).toFixed(2)) : 0;
+
+    const moduleFeedbackCounts: Record<string, number> = {};
+    for (const item of allDocs as any[]) {
+      moduleFeedbackCounts[item.relatedModule] = (moduleFeedbackCounts[item.relatedModule] || 0) + 1;
+    }
+    const topFeedbackModules = Object.entries(moduleFeedbackCounts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([name, count]) => ({ name, count }));
+
+    let filtered = allDocs as any[];
+    if (feedbackType && feedbackType !== 'all') {
+      filtered = filtered.filter((d) => d.feedbackType === feedbackType);
+    }
+    if (relatedModule && relatedModule !== 'all') {
+      filtered = filtered.filter((d) => d.relatedModule === relatedModule);
+    }
+    if (adminStatus && adminStatus !== 'all') {
+      filtered = filtered.filter((d) => (d.adminStatus || 'New') === adminStatus);
+    }
+    const qLower = String(search || '').trim().toLowerCase();
+    if (qLower) {
+      filtered = filtered.filter((d) =>
+        [d.userName, d.title, d.comment, d.relatedModule]
+          .filter(Boolean)
+          .some((val) => String(val).toLowerCase().includes(qLower))
+      );
+    }
+
+    const paginated = applyOptionalPagination(filtered, req.query as Record<string, any>);
+    return res.json({
+      feedback: paginated,
+      total: filtered.length,
+      analytics: {
+        totalSubmissions: allDocs.length,
+        overallReviewCount: overallReviews.length,
+        featureRequestsCount: allDocs.filter((d: any) => d.feedbackType === 'feature_request').length,
+        moduleFeedbackCount: allDocs.filter((d: any) => d.feedbackType === 'module_feedback').length,
+        averageRating,
+        ratingDistribution,
+        topFeedbackModules
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load feedback analytics.' });
+  }
+});
+
+app.patch('/api/admin/support/feedback/:id', verifyAdminToken, async (req, res) => {
+  if (!(await requireDatabase(res))) return;
+  try {
+    const fb = await StudentFeedbackModel.findOne({ id: req.params.id });
+    if (!fb) return res.status(404).json({ error: 'Feedback entry not found.' });
+
+    const nextStatus = String(req.body?.adminStatus || '').trim();
+    const validAdminStatuses = ['New', 'Reviewed', 'Planned', 'Completed'];
+    if (nextStatus && !validAdminStatuses.includes(nextStatus)) {
+      return res.status(400).json({ error: 'Invalid feedback review status.' });
+    }
+    if (nextStatus) fb.adminStatus = nextStatus as any;
+    if (req.body?.adminNote !== undefined) {
+      fb.adminNote = sanitizeAcademicText(req.body.adminNote, 600);
+    }
+    fb.updatedAt = new Date().toISOString();
+    await fb.save();
+
+    await recordAdminAudit(req, {
+      action: 'FEEDBACK_REVIEW_UPDATE',
+      entityType: 'student_feedback',
+      entityId: fb.id,
+      targetLabel: fb.title || `${fb.feedbackType} (${fb.relatedModule})`,
+      details: `adminStatus=${fb.adminStatus}`
+    });
+
+    return res.json({ feedback: fb.toJSON() });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to update feedback record.' });
   }
 });
 

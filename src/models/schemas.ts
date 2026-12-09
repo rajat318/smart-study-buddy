@@ -949,3 +949,246 @@ export const InternshipBookmarkModel: Model<IInternshipBookmarkDocument> =
 export const FocusSessionModel: Model<IFocusSessionDocument> =
   mongoose.models.FocusSession ||
   mongoose.model<IFocusSessionDocument>('FocusSession', FocusSessionSchema);
+
+// ==========================================
+// HELP, SUPPORT TICKETS, FEEDBACK & NOTIFICATIONS
+// ==========================================
+
+const SupportAttachmentSchema = new Schema(
+  {
+    fileKey: { type: String, required: true },
+    originalName: { type: String, required: true },
+    mimeType: { type: String, required: true },
+    sizeBytes: { type: Number, required: true },
+    uploadedAt: { type: String, required: true }
+  },
+  { _id: false }
+);
+
+export interface ISupportTicketDocument extends Document {
+  id: string;
+  ticketNumber: string;
+  userId: string;
+  userName: string;
+  userEmail?: string;
+  degreeId?: string;
+  semester?: number;
+  subject: string;
+  category:
+    | 'Technical issue'
+    | 'Login or account issue'
+    | 'Academic content issue'
+    | 'AI-related issue'
+    | 'PDF or PYQ issue'
+    | 'Feature request'
+    | 'General support';
+  relatedModule: string;
+  description: string;
+  status: 'Open' | 'In Progress' | 'Awaiting Student Response' | 'Resolved' | 'Closed';
+  priority: 'Low' | 'Medium' | 'High' | 'Urgent';
+  attachment?: {
+    fileKey: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: number;
+    uploadedAt: string;
+  };
+  messageCount: number;
+  lastMessageAt: string;
+  lastReplyByRole?: 'student' | 'admin';
+  resolvedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const SupportTicketSchema = new Schema<ISupportTicketDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    ticketNumber: { type: String, required: true, unique: true, index: true },
+    userId: { type: String, required: true, index: true },
+    userName: { type: String, required: true },
+    userEmail: { type: String },
+    degreeId: { type: String },
+    semester: { type: Number },
+    subject: { type: String, required: true },
+    category: {
+      type: String,
+      enum: [
+        'Technical issue',
+        'Login or account issue',
+        'Academic content issue',
+        'AI-related issue',
+        'PDF or PYQ issue',
+        'Feature request',
+        'General support'
+      ],
+      required: true,
+      index: true
+    },
+    relatedModule: { type: String, required: true, index: true },
+    description: { type: String, required: true },
+    status: {
+      type: String,
+      enum: ['Open', 'In Progress', 'Awaiting Student Response', 'Resolved', 'Closed'],
+      default: 'Open',
+      index: true
+    },
+    priority: {
+      type: String,
+      enum: ['Low', 'Medium', 'High', 'Urgent'],
+      default: 'Medium',
+      index: true
+    },
+    attachment: { type: SupportAttachmentSchema },
+    messageCount: { type: Number, default: 1 },
+    lastMessageAt: { type: String, required: true, index: true },
+    lastReplyByRole: { type: String, enum: ['student', 'admin'] },
+    resolvedAt: { type: String },
+    createdAt: { type: String, required: true, index: true },
+    updatedAt: { type: String, required: true }
+  },
+  { collection: 'supporttickets', timestamps: true, toJSON: normalizeJson }
+);
+
+export interface ISupportMessageDocument extends Document {
+  id: string;
+  ticketId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'student' | 'admin';
+  message: string;
+  attachment?: {
+    fileKey: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: number;
+    uploadedAt: string;
+  };
+  createdAt: string;
+}
+
+export const SupportMessageSchema = new Schema<ISupportMessageDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    ticketId: { type: String, required: true, index: true },
+    senderId: { type: String, required: true, index: true },
+    senderName: { type: String, required: true },
+    senderRole: { type: String, enum: ['student', 'admin'], required: true },
+    message: { type: String, required: true },
+    attachment: { type: SupportAttachmentSchema },
+    createdAt: { type: String, required: true, index: true }
+  },
+  { collection: 'supportmessages', timestamps: true, toJSON: normalizeJson }
+);
+
+export interface IStudentFeedbackDocument extends Document {
+  id: string;
+  userId: string;
+  userName: string;
+  degreeId?: string;
+  semester?: number;
+  feedbackType: 'overall_review' | 'module_feedback' | 'feature_request';
+  rating?: number;
+  title?: string;
+  relatedModule: string;
+  comment: string;
+  allowPublicShowcase: boolean;
+  attachment?: {
+    fileKey: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: number;
+    uploadedAt: string;
+  };
+  adminStatus?: 'New' | 'Reviewed' | 'Planned' | 'Completed';
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const StudentFeedbackSchema = new Schema<IStudentFeedbackDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    userId: { type: String, required: true, index: true },
+    userName: { type: String, required: true },
+    degreeId: { type: String },
+    semester: { type: Number },
+    feedbackType: {
+      type: String,
+      enum: ['overall_review', 'module_feedback', 'feature_request'],
+      required: true,
+      index: true
+    },
+    rating: { type: Number, min: 1, max: 5 },
+    title: { type: String },
+    relatedModule: { type: String, required: true, index: true },
+    comment: { type: String, required: true },
+    allowPublicShowcase: { type: Boolean, default: false },
+    attachment: { type: SupportAttachmentSchema },
+    adminStatus: {
+      type: String,
+      enum: ['New', 'Reviewed', 'Planned', 'Completed'],
+      default: 'New',
+      index: true
+    },
+    adminNote: { type: String },
+    createdAt: { type: String, required: true, index: true },
+    updatedAt: { type: String, required: true }
+  },
+  { collection: 'studentfeedbacks', timestamps: true, toJSON: normalizeJson }
+);
+
+export interface IStudentNotificationDocument extends Document {
+  id: string;
+  userId: string;
+  type: 'ticket_reply' | 'ticket_status' | 'ticket_resolved' | 'ticket_followup';
+  title: string;
+  message: string;
+  ticketId?: string;
+  ticketNumber?: string;
+  isRead: boolean;
+  readAt?: string;
+  createdAt: string;
+}
+
+export const StudentNotificationSchema = new Schema<IStudentNotificationDocument>(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    userId: { type: String, required: true, index: true },
+    type: {
+      type: String,
+      enum: ['ticket_reply', 'ticket_status', 'ticket_resolved', 'ticket_followup'],
+      required: true
+    },
+    title: { type: String, required: true },
+    message: { type: String, required: true },
+    ticketId: { type: String, index: true },
+    ticketNumber: { type: String },
+    isRead: { type: Boolean, default: false, index: true },
+    readAt: { type: String },
+    createdAt: { type: String, required: true, index: true }
+  },
+  { collection: 'studentnotifications', timestamps: true, toJSON: normalizeJson }
+);
+
+SupportTicketSchema.index({ userId: 1, createdAt: -1 });
+SupportTicketSchema.index({ status: 1, category: 1, priority: 1, createdAt: -1 });
+SupportMessageSchema.index({ ticketId: 1, createdAt: 1 });
+StudentFeedbackSchema.index({ userId: 1, feedbackType: 1, createdAt: -1 });
+StudentNotificationSchema.index({ userId: 1, isRead: 1, createdAt: -1 });
+
+export const SupportTicketModel: Model<ISupportTicketDocument> =
+  mongoose.models.SupportTicket ||
+  mongoose.model<ISupportTicketDocument>('SupportTicket', SupportTicketSchema);
+
+export const SupportMessageModel: Model<ISupportMessageDocument> =
+  mongoose.models.SupportMessage ||
+  mongoose.model<ISupportMessageDocument>('SupportMessage', SupportMessageSchema);
+
+export const StudentFeedbackModel: Model<IStudentFeedbackDocument> =
+  mongoose.models.StudentFeedback ||
+  mongoose.model<IStudentFeedbackDocument>('StudentFeedback', StudentFeedbackSchema);
+
+export const StudentNotificationModel: Model<IStudentNotificationDocument> =
+  mongoose.models.StudentNotification ||
+  mongoose.model<IStudentNotificationDocument>('StudentNotification', StudentNotificationSchema);

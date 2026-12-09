@@ -804,3 +804,108 @@ export interface StudentProgressOverview {
   weeklyActivity: DailyActivityPoint[];
 }
 
+// ==========================================
+// STUDENT HELP, SUPPORT, FEEDBACK & NOTIFICATIONS
+// ==========================================
+
+export type SupportTicketCategory =
+  | 'Technical issue'
+  | 'Login or account issue'
+  | 'Academic content issue'
+  | 'AI-related issue'
+  | 'PDF or PYQ issue'
+  | 'Feature request'
+  | 'General support';
+
+export type SupportTicketStatus =
+  | 'Open'
+  | 'In Progress'
+  | 'Awaiting Student Response'
+  | 'Resolved'
+  | 'Closed';
+
+export type SupportTicketPriority = 'Low' | 'Medium' | 'High' | 'Urgent';
+
+export interface SupportAttachmentMeta {
+  fileKey: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  ticketNumber: string;
+  userId: string;
+  userName: string;
+  userEmail?: string;
+  degreeId?: string;
+  semester?: number;
+  subject: string;
+  category: SupportTicketCategory;
+  relatedModule: string;
+  description: string;
+  status: SupportTicketStatus;
+  priority: SupportTicketPriority;
+  attachment?: SupportAttachmentMeta;
+  messageCount: number;
+  lastMessageAt: string;
+  lastReplyByRole?: 'student' | 'admin';
+  resolvedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupportMessage {
+  id: string;
+  ticketId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: 'student' | 'admin';
+  message: string;
+  attachment?: SupportAttachmentMeta;
+  createdAt: string;
+}
+
+export type FeedbackType = 'overall_review' | 'module_feedback' | 'feature_request';
+
+export interface StudentFeedback {
+  id: string;
+  userId: string;
+  userName: string;
+  degreeId?: string;
+  semester?: number;
+  feedbackType: FeedbackType;
+  rating?: number;
+  title?: string;
+  relatedModule: string;
+  comment: string;
+  allowPublicShowcase: boolean;
+  attachment?: SupportAttachmentMeta;
+  adminStatus?: 'New' | 'Reviewed' | 'Planned' | 'Completed';
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type StudentNotificationType =
+  | 'ticket_reply'
+  | 'ticket_status'
+  | 'ticket_resolved'
+  | 'ticket_followup';
+
+export interface StudentNotification {
+  id: string;
+  userId: string;
+  type: StudentNotificationType;
+  title: string;
+  message: string;
+  ticketId?: string;
+  ticketNumber?: string;
+  isRead: boolean;
+  readAt?: string;
+  createdAt: string;
+}
+
+
