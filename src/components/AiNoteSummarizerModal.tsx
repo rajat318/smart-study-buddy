@@ -10,6 +10,7 @@ import {
   BookOpen,
   Sigma
 } from 'lucide-react';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface AiNoteSummarizerModalProps {
   initialText?: string;
@@ -270,7 +271,7 @@ export const AiNoteSummarizerModal: React.FC<AiNoteSummarizerModalProps> = ({
                   <BrainCircuit className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                   Executive Summary
                 </span>
-                {summaryData.executiveSummary}
+                <MarkdownRenderer content={summaryData.executiveSummary} />
               </div>
 
               {summaryData.keyConcepts && summaryData.keyConcepts.length > 0 && (
@@ -285,9 +286,9 @@ export const AiNoteSummarizerModal: React.FC<AiNoteSummarizerModalProps> = ({
                         className="rounded-xl border border-slate-200/80 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/70"
                       >
                         <strong className="block text-indigo-700 dark:text-indigo-300">{kc.term}</strong>
-                        <span className="mt-1 block leading-relaxed text-slate-700 dark:text-slate-300">
-                          {kc.definition}
-                        </span>
+                        <div className="mt-1 text-slate-700 dark:text-slate-300">
+                          <MarkdownRenderer compact content={kc.definition} />
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -303,9 +304,9 @@ export const AiNoteSummarizerModal: React.FC<AiNoteSummarizerModalProps> = ({
                     {summaryData.formulasOrRules.map((item, idx) => (
                       <div
                         key={idx}
-                        className="rounded-xl border border-slate-200 bg-slate-900 px-3.5 py-2 font-mono text-xs text-amber-200 dark:border-slate-700"
+                        className="rounded-xl border border-slate-200 bg-slate-900 px-3.5 py-2 text-xs text-slate-100 dark:border-slate-700"
                       >
-                        {item}
+                        <MarkdownRenderer compact content={item} />
                       </div>
                     ))}
                   </div>
@@ -323,7 +324,9 @@ export const AiNoteSummarizerModal: React.FC<AiNoteSummarizerModalProps> = ({
                       className="flex items-start gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50 p-3 text-xs font-medium text-slate-800 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-200"
                     >
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                      <span className="leading-relaxed">{point}</span>
+                      <div className="min-w-0 flex-1">
+                        <MarkdownRenderer compact content={point} />
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -332,7 +335,7 @@ export const AiNoteSummarizerModal: React.FC<AiNoteSummarizerModalProps> = ({
               {summaryData.examTip && (
                 <div className="rounded-2xl border border-amber-200/80 bg-amber-50 p-4 text-xs leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
                   <strong className="mb-1 block text-amber-950 dark:text-amber-100">Exam Tip:</strong>
-                  {summaryData.examTip}
+                  <MarkdownRenderer compact content={summaryData.examTip} />
                 </div>
               )}
 
@@ -353,11 +356,15 @@ export const AiNoteSummarizerModal: React.FC<AiNoteSummarizerModalProps> = ({
                       <RotateCw className="h-3.5 w-3.5" />
                       <span>{isFlipped ? 'Answer' : 'Question'}</span>
                     </div>
-                    <p className="max-w-md text-sm font-bold leading-relaxed text-slate-900 dark:text-white">
-                      {isFlipped
-                        ? summaryData.flashcards[cardIndex].back
-                        : summaryData.flashcards[cardIndex].front}
-                    </p>
+                    <div className="max-w-md text-sm font-bold leading-relaxed text-slate-900 dark:text-white">
+                      <MarkdownRenderer
+                        content={
+                          isFlipped
+                            ? summaryData.flashcards[cardIndex].back
+                            : summaryData.flashcards[cardIndex].front
+                        }
+                      />
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between">

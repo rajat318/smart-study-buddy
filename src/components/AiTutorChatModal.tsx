@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { X, BrainCircuit, Send, Bot, User, Copy, Check, Loader2 } from 'lucide-react';
 import { ChatMessage, Degree, Specialization } from '../types';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface AiTutorChatModalProps {
   onClose: () => void;
@@ -204,7 +205,7 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
                 )}
 
                 <div
-                  className={`group relative max-w-[85%] rounded-3xl p-4 text-xs leading-relaxed sm:text-sm ${
+                  className={`group relative min-w-0 max-w-[88%] overflow-hidden rounded-3xl p-4 text-xs leading-relaxed sm:max-w-[85%] sm:text-sm ${
                     isErr
                       ? 'border border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200'
                       : isAi
@@ -212,7 +213,11 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
                       : 'bg-indigo-600 text-white shadow-md'
                   }`}
                 >
-                  <div className="whitespace-pre-wrap font-sans">{m.text}</div>
+                  {isAi && !isErr ? (
+                    <MarkdownRenderer content={m.text} />
+                  ) : (
+                    <div className="whitespace-pre-wrap break-words font-sans">{m.text}</div>
+                  )}
 
                   <div className="mt-2 flex items-center justify-between gap-4 text-[10px] text-slate-400">
                     <span>{m.timestamp}</span>

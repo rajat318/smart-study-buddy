@@ -145,3 +145,50 @@ html.dark #root {
 .dark .admin-input::placeholder {
   color: rgb(148 163 184);
 }
+
+/* Highlight.js token colors for dark code blocks inside MarkdownRenderer */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-section,
+.hljs-link {
+  color: #c084fc;
+}
+
+.hljs-function .hljs-keyword {
+  color: #f472b6;
+}
+
+.hljs-string,
+.hljs-title,
+.hljs-name,
+.hljs-type,
+.hljs-attribute,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-addition,
+.hljs-variable,
+.hljs-template-tag,
+.hljs-template-variable {
+  color: #86efac;
+}
+
+.hljs-comment,
+.hljs-quote,
+.hljs-deletion,
+.hljs-meta {
+  color: #94a3b8;
+  font-style: italic;
+}
+
+.hljs-number,
+.hljs-regexp,
+.hljs-params,
+.hljs-built_in {
+  color: #7dd3fc;
+}
+
+.hljs-title.hljs-function,
+.hljs-title.hljs-class {
+  color: #fde047;
+}

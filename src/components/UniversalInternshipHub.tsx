@@ -27,6 +27,7 @@ import {
   INTERNSHIP_SCAM_AWARENESS
 } from '../data/internshipData';
 import { InternshipGuidanceHub } from './InternshipGuidanceHub';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface UniversalInternshipHubProps {
   selectedDegree: Degree;
@@ -623,8 +624,8 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
                     <div>
                       <span className="text-slate-500 dark:text-slate-400 font-bold">Subject:</span> {generatedLetter.coldEmailSubject}
                     </div>
-                    <div className="border-t border-slate-200 dark:border-slate-700 pt-2 whitespace-pre-line leading-relaxed font-sans text-xs text-slate-700 dark:text-slate-300">
-                      {generatedLetter.coldEmailBody}
+                    <div className="border-t border-slate-200 dark:border-slate-700 pt-2 leading-relaxed font-sans text-xs text-slate-700 dark:text-slate-300">
+                      <MarkdownRenderer compact content={generatedLetter.coldEmailBody} />
                     </div>
                   </div>
                 </div>
@@ -645,8 +646,8 @@ export const UniversalInternshipHub: React.FC<UniversalInternshipHubProps> = ({
                     </button>
                   </div>
 
-                  <div className="bg-slate-50 dark:bg-slate-800/70 p-4 rounded-xl text-xs text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed border border-slate-200/60 dark:border-slate-700 font-serif">
-                    {generatedLetter.coverLetter}
+                  <div className="bg-slate-50 dark:bg-slate-800/70 p-4 rounded-xl text-xs text-slate-700 dark:text-slate-200 leading-relaxed border border-slate-200/60 dark:border-slate-700">
+                    <MarkdownRenderer content={generatedLetter.coverLetter} />
                   </div>
                 </div>
 

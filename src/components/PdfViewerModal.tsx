@@ -16,6 +16,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { Note } from '../types';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface PdfViewerModalProps {
   note: Note | null;
@@ -379,8 +380,8 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="space-y-2 whitespace-pre-wrap rounded-xl border border-slate-200/80 bg-slate-50 p-5 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 sm:text-sm">
-                {note.content}
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-5 text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                <MarkdownRenderer content={note.content} />
               </div>
             )}
 

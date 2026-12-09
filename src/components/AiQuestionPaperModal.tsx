@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, FileText, Sparkles, Printer, Download, Loader2, Info } from 'lucide-react';
 import { Subject } from '../types';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface AiQuestionPaperModalProps {
   initialSubject?: Subject | null;
@@ -342,9 +343,10 @@ export const AiQuestionPaperModal: React.FC<AiQuestionPaperModalProps> = ({
                           </li>
                         ))}
                       </ul>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                        <strong>Answer Rationale:</strong> {m.explanation}
-                      </p>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                        <strong className="block">Answer Rationale:</strong>
+                        <MarkdownRenderer compact content={m.explanation} />
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -374,14 +376,15 @@ export const AiQuestionPaperModal: React.FC<AiQuestionPaperModalProps> = ({
                           [{q.marks} Marks]
                         </span>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs leading-relaxed text-emerald-800 dark:border-slate-700 dark:bg-slate-900 dark:text-emerald-300">
+                      <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
                         <strong className="mb-1 block font-sans text-[10px] uppercase text-slate-500">Model Answer:</strong>
-                        {q.solution}
+                        <MarkdownRenderer compact content={q.solution} />
                       </div>
                       {q.markingGuidance && (
-                        <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                          <strong>Marking Guidance:</strong> {q.markingGuidance}
-                        </p>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                          <strong className="block">Marking Guidance:</strong>
+                          <MarkdownRenderer compact content={q.markingGuidance} />
+                        </div>
                       )}
                     </div>
                   ))}
@@ -418,22 +421,23 @@ export const AiQuestionPaperModal: React.FC<AiQuestionPaperModalProps> = ({
                           Step-by-step Solution:
                         </span>
                         {q.solutionSteps.map((step, stepIdx) => (
-                          <p key={stepIdx} className="text-xs font-medium leading-relaxed text-slate-700 dark:text-slate-300">
-                            • {step}
-                          </p>
+                          <div key={stepIdx} className="text-xs font-medium leading-relaxed text-slate-700 dark:text-slate-300">
+                            <MarkdownRenderer compact content={`• ${step}`} />
+                          </div>
                         ))}
                       </div>
 
                       {q.codeOrDiagram && (
-                        <div className="whitespace-pre-wrap rounded-xl bg-slate-900 p-3 font-mono text-xs text-amber-300">
-                          {q.codeOrDiagram}
+                        <div className="rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs text-slate-100">
+                          <MarkdownRenderer compact content={q.codeOrDiagram} />
                         </div>
                       )}
 
                       {q.markingGuidance && (
-                        <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                          <strong>Marking Guidance:</strong> {q.markingGuidance}
-                        </p>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                          <strong className="block">Marking Guidance:</strong>
+                          <MarkdownRenderer compact content={q.markingGuidance} />
+                        </div>
                       )}
                     </div>
                   ))}

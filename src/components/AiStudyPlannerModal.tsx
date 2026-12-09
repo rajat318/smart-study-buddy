@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Calendar, Sparkles, CheckCircle2, Loader2 } from 'lucide-react';
 import { Degree, Specialization, StudyPlan, Subject } from '../types';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface AiStudyPlannerModalProps {
   activeSemester: number;
@@ -284,7 +285,7 @@ export const AiStudyPlannerModal: React.FC<AiStudyPlannerModalProps> = ({
             <div className="space-y-6">
               <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50 p-4 text-xs leading-relaxed text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200">
                 <span className="mb-1 block font-bold text-indigo-950 dark:text-indigo-100">Strategy Goal:</span>
-                {plan.planGoal}
+                <MarkdownRenderer compact content={plan.planGoal} />
               </div>
 
               <div className="space-y-4">
@@ -306,12 +307,14 @@ export const AiStudyPlannerModal: React.FC<AiStudyPlannerModalProps> = ({
                       <div className="grid grid-cols-1 gap-2 pt-1 text-[11px] sm:grid-cols-2">
                         {week.revisionSession && (
                           <div className="rounded-xl bg-amber-50 p-2 text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-                            <strong>Revision:</strong> {week.revisionSession}
+                            <strong className="block">Revision:</strong>
+                            <MarkdownRenderer compact content={week.revisionSession} />
                           </div>
                         )}
                         {week.practiceSession && (
                           <div className="rounded-xl bg-emerald-50 p-2 text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
-                            <strong>Practice:</strong> {week.practiceSession}
+                            <strong className="block">Practice:</strong>
+                            <MarkdownRenderer compact content={week.practiceSession} />
                           </div>
                         )}
                       </div>
@@ -319,9 +322,11 @@ export const AiStudyPlannerModal: React.FC<AiStudyPlannerModalProps> = ({
 
                     <div className="space-y-1 pt-1">
                       {week.topicsToCover.map((topic, idx) => (
-                        <div key={idx} className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                          <span>{topic}</span>
+                        <div key={idx} className="flex items-start gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                          <div className="min-w-0 flex-1">
+                            <MarkdownRenderer compact content={topic} />
+                          </div>
                         </div>
                       ))}
                     </div>

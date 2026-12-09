@@ -38,6 +38,7 @@ import {
   ProjectBlueprintItem
 } from '../types';
 import { getAcademicRoadmapForContext } from '../data/academicRoadmapData';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface InternshipGuidanceHubProps {
   selectedDegree: Degree;
@@ -549,36 +550,36 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
                   </div>
                 </div>
 
-                <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
-                  {guidanceReport.careerValueProposition.summary}
-                </p>
+                <div className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                  <MarkdownRenderer content={guidanceReport.careerValueProposition.summary} />
+                </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
                   <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-1.5">
                     <span className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                       Semester {guidanceReport.semester} Stage Advantage
                     </span>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {guidanceReport.careerValueProposition.stageAdvantage}
-                    </p>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <MarkdownRenderer compact content={guidanceReport.careerValueProposition.stageAdvantage} />
+                    </div>
                   </div>
 
                   <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-1.5">
                     <span className="text-[10px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                       Campus Placement & PPO Multiplier
                     </span>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {guidanceReport.careerValueProposition.placementImpact}
-                    </p>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <MarkdownRenderer compact content={guidanceReport.careerValueProposition.placementImpact} />
+                    </div>
                   </div>
 
                   <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-1.5">
                     <span className="text-[10px] font-black uppercase tracking-wider text-amber-600 dark:text-amber-400">
                       Portfolio Proof-of-Work Value
                     </span>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {guidanceReport.careerValueProposition.portfolioMultiplier}
-                    </p>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <MarkdownRenderer compact content={guidanceReport.careerValueProposition.portfolioMultiplier} />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -664,9 +665,9 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
                           <h5 className="text-xs font-black text-slate-900 dark:text-white mb-1">
                             {gap.skill}
                           </h5>
-                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                            {gap.whyImportant}
-                          </p>
+                          <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            <MarkdownRenderer compact content={gap.whyImportant} />
+                          </div>
                         </div>
 
                         <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px] text-indigo-600 dark:text-indigo-400 font-bold">
@@ -720,7 +721,9 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
                     {guidanceReport.actionableApplicationStrategy.profileOptimization.map((tip, idx) => (
                       <li key={idx} className="text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
                         <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400 mt-1.5 shrink-0" />
-                        <span>{tip}</span>
+                        <div className="min-w-0 flex-1">
+                          <MarkdownRenderer compact content={tip} />
+                        </div>
                       </li>
                     ))}
                   </ul>
@@ -743,12 +746,16 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
                       </h4>
                       <ol className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 list-decimal list-inside leading-relaxed">
                         {channel.steps.map((st, sIdx) => (
-                          <li key={sIdx}>{st}</li>
+                          <li key={sIdx}>
+                            <MarkdownRenderer compact content={st} className="inline" />
+                          </li>
                         ))}
                       </ol>
                       <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-900/50 text-xs text-indigo-900 dark:text-indigo-200 flex items-start gap-2 font-medium">
                         <Lightbulb className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                        <span><strong>Pro-Tip:</strong> {channel.proTip}</span>
+                        <div className="min-w-0 flex-1">
+                          <strong>Pro-Tip:</strong> <MarkdownRenderer compact content={channel.proTip} />
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -820,15 +827,15 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
                           {project.title}
                         </h4>
 
-                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed font-medium">
-                          {project.overview}
-                        </p>
+                        <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed font-medium">
+                          <MarkdownRenderer compact content={project.overview} />
+                        </div>
 
                         <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70 text-xs space-y-1">
                           <span className="font-bold text-slate-900 dark:text-white">Problem Statement:</span>
-                          <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                            {project.problemStatement}
-                          </p>
+                          <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                            <MarkdownRenderer compact content={project.problemStatement} />
+                          </div>
                         </div>
 
                         <div className="space-y-1.5">
@@ -837,7 +844,9 @@ export const InternshipGuidanceHub: React.FC<InternshipGuidanceHubProps> = ({
                             {project.keyFeatures.map((feat, fIdx) => (
                               <li key={fIdx} className="flex items-start gap-2">
                                 <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-                                <span>{feat}</span>
+                                <div className="min-w-0 flex-1">
+                                  <MarkdownRenderer compact content={feat} />
+                                </div>
                               </li>
                             ))}
                           </ul>

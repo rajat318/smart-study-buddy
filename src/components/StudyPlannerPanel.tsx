@@ -8,6 +8,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { Degree, StudyPlan, TodoItem } from '../types';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface StudyPlannerPanelProps {
   selectedDegree: Degree;
@@ -266,7 +267,9 @@ export const StudyPlannerPanel: React.FC<StudyPlannerPanelProps> = ({
             <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 space-y-5 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
                 <div>
-                  <h3 className="text-base font-black text-slate-900 dark:text-white">{activePlan.goal}</h3>
+                  <div className="text-base font-black text-slate-900 dark:text-white">
+                    <MarkdownRenderer compact content={activePlan.goal} />
+                  </div>
                   <p className="text-xs text-slate-500">
                     Progress: <strong>{planCompletion.done}/{planCompletion.total} tasks ({planCompletion.pct}%)</strong>
                   </p>
@@ -312,13 +315,13 @@ export const StudyPlannerPanel: React.FC<StudyPlannerPanelProps> = ({
                                   done ? 'text-emerald-600' : 'text-slate-300 dark:text-slate-600'
                                 }`}
                               />
-                              <span
-                                className={`font-medium ${
+                              <div
+                                className={`min-w-0 flex-1 font-medium ${
                                   done ? 'line-through text-slate-400' : 'text-slate-800 dark:text-slate-200'
                                 }`}
                               >
-                                {topic}
-                              </span>
+                                <MarkdownRenderer compact content={topic} />
+                              </div>
                             </button>
 
                             <button
