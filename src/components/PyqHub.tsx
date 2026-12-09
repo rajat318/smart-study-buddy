@@ -126,13 +126,23 @@ export const PyqHub: React.FC<PyqHubProps> = ({
     [pyqs]
   );
 
-  const semesterSubjects = useMemo(
-    () =>
-      subjects.filter(
-        (s) => s.degreeId === selectedDegree.id && (semesterFilter === 'all' || s.semester === semesterFilter)
-      ),
-    [subjects, selectedDegree.id, semesterFilter]
-  );
+  const semesterSubjects = useMemo(() => {
+    const base = subjects
+      .filter((s) => s.degreeId === selectedDegree.id && (semesterFilter === 'all' || s.semester === semesterFilter))
+      .map((s) => ({ id: s.id, code: s.code, name: s.name }));
+    const seen = new Set(base.map((s) => s.id));
+    pyqs.forEach((paper) => {
+      if (
+        (semesterFilter === 'all' || paper.semester === semesterFilter) &&
+        paper.subjectId &&
+        !seen.has(paper.subjectId)
+      ) {
+        seen.add(paper.subjectId);
+        base.push({ id: paper.subjectId, code: paper.subjectCode || '', name: paper.subjectName });
+      }
+    });
+    return base;
+  }, [subjects, pyqs, selectedDegree.id, semesterFilter]);
 
   const filteredPyqs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -400,7 +410,7 @@ export const PyqHub: React.FC<PyqHubProps> = ({
               <option value="all">All Subjects</option>
               {semesterSubjects.map((sub) => (
                 <option key={sub.id} value={sub.id}>
-                  {sub.code} - {sub.name}
+                  {sub.code ? `${sub.code} - ` : ''}{sub.name}
                 </option>
               ))}
             </select>

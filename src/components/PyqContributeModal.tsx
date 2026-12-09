@@ -37,6 +37,8 @@ export const PyqContributeModal: React.FC<PyqContributeModalProps> = ({
   const [specializationId, setSpecializationId] = useState(storedUser.specializationId || 'all');
   const [semester, setSemester] = useState<number>(activeSemester || 1);
   const [subjectId, setSubjectId] = useState<string>('');
+  const [subjectName, setSubjectName] = useState<string>('');
+  const [subjectCode, setSubjectCode] = useState<string>('');
   const [examYear, setExamYear] = useState<number>(new Date().getFullYear() - 1);
   const [examType, setExamType] = useState<PyqExamType>('End-Sem');
   const [title, setTitle] = useState('');
@@ -64,7 +66,9 @@ export const PyqContributeModal: React.FC<PyqContributeModalProps> = ({
       setDegreeId(editingContribution.degreeId);
       setSpecializationId(editingContribution.specializationId || 'all');
       setSemester(editingContribution.semester);
-      setSubjectId(editingContribution.subjectId);
+      setSubjectId(editingContribution.subjectId || '');
+      setSubjectName(editingContribution.subjectName || '');
+      setSubjectCode(editingContribution.subjectCode || '');
       setExamYear(editingContribution.examYear);
       setExamType(editingContribution.examType);
       setTitle(editingContribution.title);
@@ -77,6 +81,9 @@ export const PyqContributeModal: React.FC<PyqContributeModalProps> = ({
       setDegreeId(selectedDegree.id);
       setSpecializationId(storedUser.specializationId || 'all');
       setSemester(activeSemester || 1);
+      setSubjectId('');
+      setSubjectName('');
+      setSubjectCode('');
       setExamYear(new Date().getFullYear() - 1);
       setExamType('End-Sem');
       setTitle('');
@@ -90,7 +97,7 @@ export const PyqContributeModal: React.FC<PyqContributeModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    fetch(`/api/curriculum/subjects?degreeId=${degreeId}`)
+    fetch(`/api/curriculum/subjects?degree=${degreeId}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (Array.isArray(data?.subjects) && data.subjects.length > 0) {
@@ -100,13 +107,14 @@ export const PyqContributeModal: React.FC<PyqContributeModalProps> = ({
       .catch(() => {});
   }, [degreeId, isOpen]);
 
-  useEffect(() => {
-    if (filteredSubjects.length > 0 && !filteredSubjects.some((s) => s.id === subjectId)) {
-      setSubjectId(filteredSubjects[0].id);
-    } else if (filteredSubjects.length === 0) {
-      setSubjectId('');
+  const handleSelectCurriculumSuggestion = (selectedId: string) => {
+    setSubjectId(selectedId);
+    const found = filteredSubjects.find((s) => s.id === selectedId);
+    if (found) {
+      setSubjectName(found.name);
+      setSubjectCode(found.code || '');
     }
-  }, [degreeId, semester, availableSubjects, subjectId]);
+  };
 
   if (!isOpen) return null;
 
@@ -127,8 +135,12 @@ export const PyqContributeModal: React.FC<PyqContributeModalProps> = ({
       setError('Please attach a valid PDF question paper file.');
       return;
     }
-    if (!subjectId) {
-      setError('Please select a subject for the selected degree and semester.');
+    if (!universityName.trim()) {
+      setError('Please enter your university or institution name.');
+      return;
+    }
+    if (subjectName.trim().length < 2) {
+      setError('Please enter the subject name (or pick a curriculum suggestion).');
       return;
     }
 
@@ -140,7 +152,9 @@ export const PyqContributeModal: React.FC<PyqContributeModalProps> = ({
       form.append('degreeId', degreeId);
       form.append('specializationId', specializationId || 'all');
       form.append('semester', String(semester));
-      form.append('subjectId', subjectId);
+      if (subjectId) form.append('subjectId', subjectId);
+      form.append('subjectName', subjectName.trim());
+      if (subjectCode.trim()) form.append('subjectCode', subjectCode.trim());
       form.append('examYear', String(examYear));
       form.append('examType', examType);
       if (title.trim()) form.append('title', title.trim());
@@ -308,21 +322,54 @@ export const PyqContributeModal: React.FC<PyqContributeModalProps> = ({
               </select>
             </div>
 
+            {filteredSubjects.length > 0 && (
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Curriculum Subject Suggestions (optional quick-fill)
+                </label>
+                <select
+                  value={filteredSubjects.some((s) => s.id === subjectId) ? subjectId : ''}
+                  onChange={(e) => handleSelectCurriculumSuggestion(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  <option value="">Enter subject manually below (not restricted to catalog)</option>
+                  {filteredSubjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} - {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div>
-              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Subject & Code *</label>
-              <select
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Subject Name *</label>
+              <input
+                type="text"
                 required
-                value={subjectId}
-                onChange={(e) => setSubjectId(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-              >
-                <option value="">Select subject</option>
-                {filteredSubjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} - {s.name}
-                  </option>
-                ))}
-              </select>
+                value={subjectName}
+                onChange={(e) => {
+                  setSubjectName(e.target.value);
+                  if (subjectId && !subjectId.startsWith('custom-')) {
+                    setSubjectId('');
+                  }
+                }}
+                placeholder="e.g. Data Structures & Algorithms"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Subject Code (optional)
+              </label>
+              <input
+                type="text"
+                value={subjectCode}
+                onChange={(e) => setSubjectCode(e.target.value)}
+                placeholder="e.g. BCA504 / CS301"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              />
             </div>
 
             <div>
