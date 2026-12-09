@@ -4,10 +4,10 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 
 COPY . .
-RUN npm run lint && npm run build
+RUN npm run lint && npm run build && rm -f dist/*.map
 
 # Runtime stage
 FROM node:22-alpine AS runner
@@ -18,19 +18,19 @@ ENV NODE_ENV=production
 ENV PORT=3000
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/uploads ./uploads
 
-RUN mkdir -p /app/uploads/notes /app/uploads/pyqs && \
+RUN mkdir -p /app/uploads/notes /app/uploads/pyqs /app/uploads/_quarantine/pyqs && \
     chown -R node:node /app
 
 USER node
 
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 CMD ["npm", "start"]

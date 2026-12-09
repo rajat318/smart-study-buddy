@@ -30,9 +30,9 @@ Why a single unified service instead of split static frontend + backend?
 
 | Component | Recommended Option | Free Tier Available? | Key Limitations & Notes | Estimated Cost |
 |---|---|---|---|---|
-| **App Hosting (Backend + SPA)** | **Render Web Service** (Starter or Free) or **Railway** | Yes (Render Free / Railway Trial) | Render Free sleeps after 15 min idle (30–50s cold start) and has **ephemeral disk**; Render Starter (\$7/mo) supports persistent disks | **\$0/mo** (demo/sleeping) or **\$7/mo** (always-on + disk) |
-| **Database** | **MongoDB Atlas M0** | Yes (Permanent Free Tier) | 512 MB storage, shared RAM; sufficient for thousands of users, subjects, quizzes, and submissions | **\$0/mo** |
-| **PDF Storage** | Mounted Persistent Volume via `UPLOADS_DIR` (or Cloudflare R2 / S3) | Free on local Docker/VPS; R2 has 10 GB free tier (requires adapting Multer to S3 client) | **Critical:** Container-local `./uploads` is wiped on PaaS redeploys unless backed by a persistent disk or object storage | **\$0/mo** (Docker volume / VPS) or **\$0.25/GB/mo** (Render Disk) |
+| **App Hosting (Backend + SPA)** | **Render Web Service** (Starter or Free) or **Railway** | Yes (Render Free / Railway Trial) | Render Free sleeps after 15 min idle (30–50s cold start; login automatically retries HTTP 503 wakeups) | **\$0/mo** (demo/sleeping) or **\$7/mo** (always-on) |
+| **Database** | **MongoDB Atlas M0** | Yes (Permanent Free Tier) | 512 MB storage, shared RAM; stores curriculum, user records, and GridFS PDF buckets | **\$0/mo** |
+| **PDF Storage** | **MongoDB GridFS (`academic_pdfs` & `quarantine_pdfs`)** | Yes (Included in MongoDB Atlas M0) | Persists faculty PDFs, published PYQs, and private quarantined submissions across Render restarts/redeploys with zero extra credentials; shared 512 MB free Atlas quota | **\$0/mo** |
 | **AI Service** | **Google Gemini API (AI Studio)** | Yes (Free rate-limited tier) | Subject to RPM/RPD quota limits; `gemini-3.5-flash-lite` + server caching minimize usage | **\$0/mo** (within free quota) |
 | **Coding Arena Execution** | **Judge0 CE (`https://ce.judge0.com`)** or self-hosted Judge0/Piston | Yes (`ce.judge0.com` free public sandbox, zero API key required) | Public Judge0 CE is rate-limited under heavy traffic; configurable via `JUDGE0_API_URL`/`JUDGE0_API_KEY` or `PISTON_API_URL` | **\$0/mo** (default) |
 
@@ -40,15 +40,16 @@ Why a single unified service instead of split static frontend + backend?
 
 ---
 
-## 3. Persistent File Storage Limitation & Solution
+## 3. Persistent File Storage & Cold-Start Behavior
 
-### Important Limitation
-By default, uploaded PDF Notes (`uploads/notes/`) and PYQs (`uploads/pyqs/`) are written to local disk using `multer.diskStorage`.
-- On **VPS / Dedicated Docker Host** with a named volume or bind mount pointed at `UPLOADS_DIR=/var/data/uploads`, uploaded files persist cleanly across container rebuilds and restarts.
-- On **stateless / ephemeral PaaS free tiers** (Render Free, Railway without Volume, Vercel Serverless, Cloud Run without GCS), local container files **do NOT survive redeploys or instance restarts**. Do **not** assume ephemeral local disk uploads persist across cloud redeploys.
+### Permanent PDF Storage (MongoDB GridFS)
+Uploaded PDF Notes (`uploads/notes/`), published PYQs (`uploads/pyqs/`), and private quarantined student PYQ submissions are automatically mirrored and streamed through **MongoDB GridFS** (`academic_pdfs` and `quarantine_pdfs` buckets) whenever MongoDB is connected:
+- Files survive Render Free instance restarts and container redeployments even when local container `./uploads` files are discarded.
+- Private unverified PYQ contributions are stored exclusively in `quarantine_pdfs` and streamed only via JWT-authenticated owner/admin checks (`/api/pyq-contributions/:id/file`).
+- Optionally, setting `UPLOADS_DIR=/var/data/uploads` on VPS/Render Starter adds local disk cache persistence on top of GridFS.
 
-### Supported Configuration (`UPLOADS_DIR`)
-Set `UPLOADS_DIR=/var/data/uploads` whenever attaching a persistent disk/volume. On startup, `server.ts` preserves all existing files in `UPLOADS_DIR` and copies any missing bundled sample `seed-*.pdf` files non-destructively.
+### Render Free Cold-Start Limitation
+On Render's \$0 Free tier, web services spin down after ~15 minutes of inactivity and take ~30–50 seconds to cold-start on the next request. The application provides a lightweight `/api/health` endpoint, optimized MongoDB connection pooling, and graceful client retry handling on HTTP `503` during database wake-up without artificial traffic or keep-alive loops.
 
 ---
 
