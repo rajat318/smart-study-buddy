@@ -2,7 +2,10 @@
 
 All notable verified milestones for **Smart Study Buddy** are documented in chronological order based on repository history and runtime audits.
 
-## Unreleased / Release Candidate Verification (`main` — Phase 18)
+## [1.0.0] — 2026-12-09 (Stable Release)
+### Verified Live Deployment
+- Live Render service verified at `https://smart-study-buddy-1-8v08.onrender.com` (`MongoDB Atlas` connected, `Judge0 CE` sandbox active, `Gemini AI` configured, strict CORS/HSTS, GridFS range PDFs, Support & Notifications).
+
 ### Added
 - Comprehensive [docs/diagrams/ARCHITECTURE_DIAGRAMS.md](./docs/diagrams/ARCHITECTURE_DIAGRAMS.md) with 9 Mermaid architecture, auth, DB, AI, PYQ, GridFS, support, and Render pipeline diagrams.
 - Project submission package under `docs/submission/` (`PROJECT_REPORT.md`, `DEMO_SCRIPT.md`, `VIVA_QUESTIONS.md`, `SUBMISSION_CHECKLIST.md`, `PORTFOLIO_DESCRIPTION.md`).

@@ -83,7 +83,9 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) and [docs/diagrams/ARCHITECTURE_DIAGRAM
 ## Deployment Links & Local Installation
 
 - **GitHub Repository:** `https://github.com/rajat318/smart-study-buddy.git`
-- **Deployed Web App:** Render Blueprint defined in [render.yaml](./render.yaml) (configured via `APP_URL` in Render service environment settings; set `https://<your-render-service>.onrender.com` after provisioning).
+- **Live Deployed App (Render):** `https://smart-study-buddy-1-8v08.onrender.com`
+  - **Student Portal:** `https://smart-study-buddy-1-8v08.onrender.com/login`
+  - **Admin Portal:** `https://smart-study-buddy-1-8v08.onrender.com/admin/login`
 
 ### Local Setup
 
@@ -142,8 +144,7 @@ All sensitive configuration is stored in server-side `.env.local` or host secret
 
 1. **Google Search Grounding Quota Availability:** When Gemini's live web search tool hits API plan/quota limits, the AI Mentor falls back cleanly to ungrounded general model responses and explicitly discloses that live market data could not be retrieved.
 2. **External Code Execution Limits:** Default execution relies on the free public Judge0 CE instance (`https://ce.judge0.com`), which is subject to upstream public rate quotas and network availability.
-3. **Render Free Tier Cold Starts & Atlas Quota:** Free Render web services sleep after ~15 minutes of inactivity (~40–60s cold boot), and MongoDB Atlas M0 provides `512 MB` shared storage across database records and GridFS PDF/image files.
-4. **Live Public Render URL Verification:** Direct external probing of candidate subdomains could not reach an active deployed Render URL from the local workspace (`APP_URL` is configured directly on the user's Render dashboard); run the checklist in [TESTING.md](./TESTING.md) against your live domain after deployment.
+4. **Render Free Cold-Start Sleep & Quotas:** Free Render web services sleep after ~15 minutes of inactivity (~40–60s cold boot), and MongoDB Atlas M0 shares `512 MB` storage across database records and GridFS PDF/image files. Once awake, warm `/api/health` responses complete in `~280–300ms`.
 
 ---
 

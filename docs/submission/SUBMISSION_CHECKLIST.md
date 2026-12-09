@@ -13,7 +13,7 @@ Use this checklist before final faculty evaluation, viva, and archive submission
 - [x] `npm run build` compiles Vite SPA (`dist/`) and Express backend (`dist/server.cjs`) cleanly
 - [x] Isolated Chromium CDP browser tests pass (`360px`–`1920px`, Light/Dark modes, `0` uncaught JS exceptions)
 - [x] API E2E, Coding Arena 5-language Judge0 CE, Gemini AI, PYQ GridFS, Pomodoro/To-Do/Roadmap, and Support & Notifications suites pass against `NODE_ENV=production`
-- [ ] **Live Cloud Deployment Smoke Test (User Action):** Verify `GET /api/health` and UI flows on your active Render HTTPS service URL (`APP_URL`)
+- [x] **Live Cloud Deployment Smoke Test:** Verified `GET /api/health`, CORS/HSTS, GridFS PDFs/attachments, To-Do/Roadmaps, Judge0 CE, Gemini AI, Support Tickets, and RBAC on `https://smart-study-buddy-1-8v08.onrender.com`
 
 ## 3. Documentation & Project Submission Artifacts
 - [x] [README.md](../../README.md) with real screenshots in `docs/screenshots/`

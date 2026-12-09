@@ -21,7 +21,7 @@ All temporary test student/admin accounts, support tickets, GridFS test files, a
 | `db_integrity_audit.mjs` | Audited `41` MongoDB collections: `0` plaintext passwords, `0` duplicate emails/problem slugs, `0` orphaned PYQ subjectIds, `48/48` `academic_pdfs` synced in GridFS | **Passed** |
 | `scan_secrets_p12.mjs` & Git History Audit | `134` tracked/unignored files (`0` hits) + git history scan for `AIzaSy` & `mongodb+srv://` | **Passed (`0` secrets)** |
 | `npm audit --omit=dev --audit-level=moderate` | Production runtime dependency security audit | **Passed (`0` vulnerabilities)** |
-| Live Render Public Probe | Probed `smart-study-buddy.onrender.com` (`404 Not Found`) & `smart-study-buddy-1.onrender.com` (`75s` timeout); active Render `APP_URL` not stored in local repo/env | **External Service Blocked** |
+| `Live Render Production Suite` (`verify_live_render_p17.mjs`) | Executed directly against `https://smart-study-buddy-1-8v08.onrender.com`: `/api/health` (`200`, warm `288ms`), HSTS/CORS (`Origin` allowlist + untrusted rejection), SPA deep routes (`/`, `/login`, `/admin`, `/admin/login`, `/dashboard` -> `200`), JSON `404`, student signup, Admin `401`/`403` RBAC, GridFS PDF (`200` + `206 Range`), To-Do & Roadmap persistence, live Judge0 CE Python run (`Accepted`), Gemini `/api/ai/chat-tutor` (`200`), Support Ticket + Private GridFS PNG + Feedback + Notifications | **Passed** |
 
 ---
 

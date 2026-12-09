@@ -8,11 +8,10 @@
 
 ## Overall Production Readiness Verdict
 
-**Verdict: CORE APPLICATION VERIFIED FOR PRODUCTION BUILD — EXTERNAL LIVE RENDER SMOKE CHECK PENDING DEPLOYED `APP_URL`**
+**Verdict: PRODUCTION READY (`v1.0.0`) — LIVE RENDER DEPLOYMENT VERIFIED**
 
-- **Critical Bugs Remaining:** `0`
-- **Core Stack Verified Locally in Production Mode (`NODE_ENV=production`):** All backend APIs, MongoDB Atlas collections/indexes (`41` collections), GridFS binary persistence (`academic_pdfs`, `quarantine_pdfs`, `support_attachments`), authentication/RBAC, isolated headless Chromium CDP UI (`360px`–`1920px`, `0` uncaught JS exceptions), live Judge0 CE 5-language execution, Gemini AI endpoints (`gemini-3.5-flash-lite` + `gemini-3.5-flash` fallback), Support & Feedback Center, Notification Bell, and `0` vulnerabilities in `npm audit --omit=dev --audit-level=moderate`.
-- **Blocking Direct Live-Host Verification:** The deployed Render service `APP_URL` is not saved in the workspace environment (`.env.local` contains only `GEMINI_API_KEY`, `MONGODB_URI`, and `JWT_SECRET`). Probing candidate subdomains returned `404` on `https://smart-study-buddy.onrender.com/api/health` and timed out at `75s` on `https://smart-study-buddy-1.onrender.com/api/health`. Final live HTTPS smoke verification must be run against your actual Render service URL after Render auto-deploys the latest push.
+- **Critical / High Bugs Remaining:** `0`
+- **Verified Both Locally (`NODE_ENV=production`) & Live on Render (`https://smart-study-buddy-1-8v08.onrender.com`):** All backend APIs, MongoDB Atlas (`41` collections + `0` Mongoose duplicate index warnings), GridFS binary persistence (`academic_pdfs`, `quarantine_pdfs`, `support_attachments`) with HTTP `206` Range delivery, authentication/RBAC (`401`/`403` isolation), strict CORS & HSTS security headers, SPA refresh routes, isolated headless Chromium CDP UI (`360px`–`1920px`, `0` uncaught JS exceptions), live Judge0 CE execution (`Python`, `JS`, `C`, `C++`, `Java`), Gemini AI endpoints (`gemini-3.5-flash-lite` + `gemini-3.5-flash` fallback), Help & Support Ticket/Feedback/Notifications workflows, and `0` vulnerabilities in `npm audit --omit=dev --audit-level=moderate`.
 
 ---
 
@@ -33,7 +32,7 @@
 | **Help, Support, Reviews & Notifications** | **Verified Working** | Unique `TKT-...` reference numbers, `400` rejection of spoofed SVG-in-PNG uploads, private GridFS `support_attachments` (`403` cross-user), admin reply -> unread `NotificationBell` -> mark read -> reopen, upserted single overall review without stat inflation (`verify_support_feedback.mjs` + CDP). |
 | **Admin Portal (All Management Tabs)** | **Verified Working** | Real MongoDB telemetry, student suspend/activate, curriculum/notes/PYQ moderation, Support & Feedback triage & analytics, audit logs (`21` existing + isolated test logs cleaned). |
 | **Google Search Live Web Grounding** | **External Service Blocked** | Live Google Search grounding tool returned no citations / fell back on current Gemini API plan/quota; system transparently informs students (`groundingNote`) rather than fabricating live metrics. |
-| **Live Hosted Render End-to-End Check** | **External Service Blocked** | Actual Render service URL not present in local config; probed URLs returned `404` / `75s` timeout. Run post-push manual smoke check against your Render dashboard URL. |
+| **Live Hosted Render End-to-End Check** | **Verified Working** | Live Render (`https://smart-study-buddy-1-8v08.onrender.com`) verified: `/api/health` (`ok`, warm `288ms`), HSTS/CORS strict rejection, SPA routes (`/`/`login`/`admin`/`admin/login`/`dashboard`), GridFS PDF (`200` + `Range 206`), To-Do & Roadmap persistence, Judge0 CE Python run (`Accepted`), Gemini tutor (`200`), Support Ticket (`TKT-...`) + private GridFS PNG, Feedback, and Admin `401`/`403` RBAC (`verify_live_render_p17.mjs`). |
 
 ---
 
@@ -45,6 +44,9 @@
 2. **Broken `/admin` Route & Admin Logout Destination:**
    - **Finding:** Chrome CDP testing showed navigating to `/admin` fell into React Router's `* -> /` redirect, and clicking Logout inside [AdminLayout.tsx](./src/components/AdminLayout.tsx) called `navigate('/admin')`, sending admins to the landing page instead of `/admin/login`.
    - **Fix:** Added `<Route path="/admin" element={<Navigate to="/admin/login" replace />} />` in [src/main.tsx](./src/main.tsx) and updated `AdminLayout.tsx` `handleLogout` to `navigate('/admin/login')`.
+3. **Duplicate `degreeId` Index Warning in `CareerRoadmapSchema`:**
+   - **Finding:** `CareerRoadmapSchema` declared both inline `degreeId: { type: String, index: true }` and explicit `CareerRoadmapSchema.index({ degreeId: 1 })`, causing Mongoose duplicate index warnings.
+   - **Fix:** Removed the redundant `CareerRoadmapSchema.index({ degreeId: 1 })` call in [src/models/schemas.ts](./src/models/schemas.ts) (`0` duplicate index warnings confirmed on server boot).
 
 ---
 
@@ -58,10 +60,9 @@
 
 ---
 
-## Remaining Unresolved / External Considerations
+## Remaining Operational Notes (Non-Blocking)
 
 | Severity | Item | Impact & Mitigation |
 |---|---|---|
-| **Medium** | **Live Render Service Verification Deferred to User's Active URL** | Verify `/api/health`, `/admin/login`, and student dashboard workflows directly against your active Render dashboard URL once `9bae475` / Phase 17 commits finish auto-deploying. |
 | **Low** | **Google Search Grounding Quota Availability** | When Gemini's grounding tool hits plan/quota limits, the AI Mentor states explicitly that live web data could not be retrieved instead of fabricating statistics. |
 | **Low** | **Render Free Cold-Start Sleep & Public Judge0 CE Rate Limits** | Free Render web services sleep after 15 minutes idle (40–60s cold boot); high-traffic deployments can configure dedicated `JUDGE0_API_URL`/`JUDGE0_API_KEY` or self-hosted `PISTON_API_URL`. |
