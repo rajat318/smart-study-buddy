@@ -98,6 +98,8 @@ export const AdminPyqManager: React.FC = () => {
     specializationId: 'all',
     semester: 1,
     subjectId: '',
+    subjectName: '',
+    subjectCode: '',
     examYear: currentYear - 1,
     examType: 'End-Sem' as PyqExamType
   });
@@ -358,6 +360,8 @@ export const AdminPyqManager: React.FC = () => {
       specializationId: contrib.specializationId || 'all',
       semester: contrib.semester,
       subjectId: contrib.subjectId,
+      subjectName: contrib.subjectName || '',
+      subjectCode: contrib.subjectCode || '',
       examYear: contrib.examYear,
       examType: contrib.examType
     });
@@ -1222,19 +1226,48 @@ export const AdminPyqManager: React.FC = () => {
                   </option>
                 ))}
               </select>
-              <select
+              {draftSubjects.length > 0 && (
+                <select
+                  value={draftSubjects.some((s) => s.id === contribDraft.subjectId) ? contribDraft.subjectId : ''}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    const found = draftSubjects.find((s) => s.id === id);
+                    setContribDraft((d) => ({
+                      ...d,
+                      subjectId: id,
+                      subjectName: found ? found.name : d.subjectName,
+                      subjectCode: found ? found.code || '' : d.subjectCode
+                    }));
+                  }}
+                  className="admin-input sm:col-span-2"
+                >
+                  <option value="">Manual / Custom Subject (not restricted to catalog)</option>
+                  {draftSubjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} - {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
                 required
-                value={contribDraft.subjectId}
-                onChange={(e) => setContribDraft((d) => ({ ...d, subjectId: e.target.value }))}
+                placeholder="Subject Name *"
+                value={contribDraft.subjectName}
+                onChange={(e) =>
+                  setContribDraft((d) => ({
+                    ...d,
+                    subjectName: e.target.value,
+                    subjectId: d.subjectId && !d.subjectId.startsWith('custom-') ? '' : d.subjectId
+                  }))
+                }
                 className="admin-input"
-              >
-                <option value="">Select subject</option>
-                {draftSubjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} - {s.name}
-                  </option>
-                ))}
-              </select>
+              />
+              <input
+                placeholder="Subject Code (optional)"
+                value={contribDraft.subjectCode}
+                onChange={(e) => setContribDraft((d) => ({ ...d, subjectCode: e.target.value }))}
+                className="admin-input"
+              />
               <input
                 type="number"
                 min={1990}
