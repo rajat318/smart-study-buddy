@@ -35,6 +35,7 @@ const NotesHub = lazy(() => import('./components/NotesHub').then((m) => ({ defau
 const PyqHub = lazy(() => import('./components/PyqHub').then((m) => ({ default: m.PyqHub })));
 const StudyPlannerPanel = lazy(() => import('./components/StudyPlannerPanel').then((m) => ({ default: m.StudyPlannerPanel })));
 const StudentProgressDashboard = lazy(() => import('./components/StudentProgressDashboard').then((m) => ({ default: m.StudentProgressDashboard })));
+const HelpFeedbackHub = lazy(() => import('./components/HelpFeedbackHub').then((m) => ({ default: m.HelpFeedbackHub })));
 
 import { Sparkles, BrainCircuit } from 'lucide-react';
 
@@ -88,6 +89,8 @@ export default function App({ adminOnly = false }: AppProps) {
 
   const [initialCodingProblemId, setInitialCodingProblemId] = useState<string | null>(null);
   const [studyPlanRefreshKey, setStudyPlanRefreshKey] = useState<number>(0);
+  const [initialSupportTicketId, setInitialSupportTicketId] = useState<string | null>(null);
+  const [notificationRefreshSignal, setNotificationRefreshSignal] = useState<number>(0);
 
   const [activeTab, setActiveTab] = useState<string>(adminOnly ? 'admin' : 'curriculum');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -593,6 +596,11 @@ export default function App({ adminOnly = false }: AppProps) {
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         onOpenSidebar={() => setIsSidebarOpen(true)}
+        notificationRefreshSignal={notificationRefreshSignal}
+        onOpenSupportTicket={(ticketId) => {
+          if (ticketId) setInitialSupportTicketId(ticketId);
+          setActiveTab('help-support');
+        }}
       />
 
       {/* Main App Layout */}
@@ -839,6 +847,19 @@ export default function App({ adminOnly = false }: AppProps) {
                 setTodos((prev) => (prev.some((t) => t.id === newTodo.id) ? prev : [newTodo, ...prev]));
               }}
               onOpenAiPlannerModal={() => setIsAiPlannerOpen(true)}
+            />
+          )}
+
+          {/* TAB 8B: Help, Support Tickets, Reviews & Feedback Center */}
+          {activeTab === 'help-support' && (
+            <HelpFeedbackHub
+              user={user}
+              selectedDegree={selectedDegree}
+              activeSemester={activeSemester}
+              onOpenAuth={() => window.location.assign('/login')}
+              initialTicketId={initialSupportTicketId}
+              onClearInitialTicket={() => setInitialSupportTicketId(null)}
+              onNotificationsChanged={() => setNotificationRefreshSignal((n) => n + 1)}
             />
           )}
 

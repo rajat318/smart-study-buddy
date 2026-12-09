@@ -17,6 +17,7 @@ import {
   Moon,
   Menu
 } from 'lucide-react';
+import { NotificationBell } from './NotificationBell';
 import { User, Degree, Specialization } from '../types';
 import { SUPPORTED_DEGREES } from '../data/degreeCatalog';
 import { useTheme } from '../context/ThemeContext';
@@ -37,6 +38,8 @@ interface NavbarProps {
   activeTab: string;
   setActiveTab: (tab: string) => void;
   onOpenSidebar?: () => void;
+  notificationRefreshSignal?: number;
+  onOpenSupportTicket?: (ticketId?: string) => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -54,7 +57,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   setSearchQuery,
   activeTab,
   setActiveTab,
-  onOpenSidebar
+  onOpenSidebar,
+  notificationRefreshSignal,
+  onOpenSupportTicket
 }) => {
   const { theme, toggleTheme } = useTheme();
 
@@ -181,6 +186,21 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Sparkles className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
               <span className="hidden sm:inline">AI Quiz</span>
             </button>
+
+            {/* Student Support Notifications Bell */}
+            {user && user.role !== 'admin' && (
+              <NotificationBell
+                user={user}
+                refreshSignal={notificationRefreshSignal}
+                onOpenSupportTicket={(ticketId) => {
+                  if (onOpenSupportTicket) {
+                    onOpenSupportTicket(ticketId);
+                  } else {
+                    setActiveTab('help-support');
+                  }
+                }}
+              />
+            )}
 
             {/* Interactive Dark/Light Theme Toggle Switch */}
             <button
