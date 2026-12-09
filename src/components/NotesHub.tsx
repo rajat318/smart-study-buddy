@@ -58,6 +58,13 @@ export const NotesHub: React.FC<NotesHubProps> = ({
     });
   }, [notes, semesterFilter, subjectFilter, typeFilter, searchQuery]);
 
+  const formatBreakdown = useMemo(() => {
+    const scope = notes.filter((note) => semesterFilter === 'all' || note.semester === semesterFilter);
+    const pdfCount = scope.filter((n) => n.fileType === 'pdf').length;
+    const guideCount = scope.filter((n) => n.fileType !== 'pdf').length;
+    return { pdfCount, guideCount };
+  }, [notes, semesterFilter]);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
@@ -67,7 +74,8 @@ export const NotesHub: React.FC<NotesHubProps> = ({
             <span>{selectedDegree.shortName} Notes & PDF Repository</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Organized by degree, specialization, semester {activeSemester}, subject, and module.
+            Active view: {formatBreakdown.pdfCount} Uploaded PDFs · {formatBreakdown.guideCount} Study Guides
+            {semesterFilter !== 'all' ? ` in Semester ${semesterFilter}` : ` across ${selectedDegree.shortName} (Browsing Sem ${activeSemester})`}.
           </p>
         </div>
 
@@ -154,12 +162,27 @@ export const NotesHub: React.FC<NotesHubProps> = ({
           </button>
         </div>
       ) : filteredNotes.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900">
-          <FileText className="mx-auto mb-3 h-8 w-8 text-slate-400" />
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">No study notes match your filters</h3>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Clear your search query or select a different semester or format.
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900 space-y-2">
+          <FileText className="mx-auto mb-1 h-8 w-8 text-slate-400" />
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            {typeFilter === 'pdf' && formatBreakdown.guideCount > 0
+              ? `No uploaded PDF files for ${selectedDegree.shortName}${semesterFilter !== 'all' ? ` Semester ${semesterFilter}` : ''} yet`
+              : 'No study notes match your filters'}
+          </h3>
+          <p className="mt-1 max-w-md mx-auto text-xs text-slate-500 dark:text-slate-400">
+            {typeFilter === 'pdf' && formatBreakdown.guideCount > 0
+              ? `There are ${formatBreakdown.guideCount} structured Study Guides available here. Faculty admins can upload genuine PDF documents from the Admin Desk.`
+              : 'Clear your search query or select a different semester, subject, or format.'}
           </p>
+          {typeFilter === 'pdf' && formatBreakdown.guideCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setTypeFilter('all')}
+              className="mt-2 inline-flex items-center rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+            >
+              View Study Guides ({formatBreakdown.guideCount})
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
