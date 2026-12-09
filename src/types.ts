@@ -257,8 +257,12 @@ export interface QuizResult {
   quizId: string;
   quizTitle: string;
   userId: string;
+  attemptId?: string;
   score: number;
   totalQuestions: number;
+  correctCount?: number;
+  incorrectCount?: number;
+  unansweredCount?: number;
   percentage: number;
   timeTakenSeconds: number;
   answers: { questionId: string; selectedOption: number; isCorrect: boolean }[];

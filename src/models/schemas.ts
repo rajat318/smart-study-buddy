@@ -465,8 +465,12 @@ export const QuizResultSchema = new Schema<IQuizResultDocument>(
     quizId: { type: String, required: true, index: true },
     quizTitle: { type: String, required: true },
     userId: { type: String, required: true, index: true },
+    attemptId: { type: String },
     score: { type: Number, required: true },
     totalQuestions: { type: Number, required: true },
+    correctCount: { type: Number },
+    incorrectCount: { type: Number },
+    unansweredCount: { type: Number },
     percentage: { type: Number, required: true },
     timeTakenSeconds: { type: Number, default: 0 },
     answers: [
