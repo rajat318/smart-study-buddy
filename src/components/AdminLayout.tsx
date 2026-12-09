@@ -9,6 +9,7 @@ import {
   FileText,
   GraduationCap,
   History,
+  LifeBuoy,
   LogOut,
   Menu,
   Moon,
@@ -28,6 +29,7 @@ import { AdminDirectoryPanel } from './AdminDirectoryPanel';
 import { AdminGovernancePanel } from './AdminGovernancePanel';
 import { AdminNotesManager } from './AdminNotesManager';
 import { AdminPyqManager } from './AdminPyqManager';
+import { AdminSupportManager } from './AdminSupportManager';
 import { AdminStudentsPanel } from './AdminStudentsPanel';
 
 type AdminTab =
@@ -40,7 +42,8 @@ type AdminTab =
   | 'pyqs'
   | 'resources'
   | 'coding-internships'
-  | 'students';
+  | 'students'
+  | 'support';
 
 interface AnalyticsPayload {
   students: number;
@@ -155,8 +158,11 @@ export const AdminLayout: React.FC = () => {
       ],
     },
     {
-      heading: 'Users',
-      items: [{ id: 'students', label: 'Student Directory', icon: <Users className="w-4 h-4" /> }],
+      heading: 'Users & Support',
+      items: [
+        { id: 'students', label: 'Student Directory', icon: <Users className="w-4 h-4" /> },
+        { id: 'support', label: 'Support & Feedback', icon: <LifeBuoy className="w-4 h-4" /> },
+      ],
     },
   ];
 
@@ -463,6 +469,7 @@ export const AdminLayout: React.FC = () => {
           {activeTab === 'resources' && <AdminDirectoryPanel kind="resources" />}
           {activeTab === 'coding-internships' && <AdminContentManager onChanged={loadAnalytics} />}
           {activeTab === 'students' && <AdminStudentsPanel />}
+          {activeTab === 'support' && <AdminSupportManager />}
         </main>
       </div>
     </div>
