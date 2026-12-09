@@ -82,7 +82,7 @@ A single Node.js + Express bundle (`dist/server.cjs`) serves both the static com
 ---
 
 ## 12. Database Design
-Implemented in `src/models/schemas.ts` across `41` MongoDB collections (documented completely in [../../DATABASE_SCHEMA.md](../../DATABASE_SCHEMA.md)), enforcing partial/compound uniqueness (`sessionKey`, `sourcePlanTaskKey`, `{ userId, roadmapId }`) and per-user data ownership across all private entities.
+Implemented in `src/models/schemas.ts` across `41` MongoDB collections (documented completely in [DATABASE_SCHEMA.md](../DATABASE_SCHEMA.md)), enforcing partial/compound uniqueness (`sessionKey`, `sourcePlanTaskKey`, `{ userId, roadmapId }`) and per-user data ownership across all private entities.
 
 ---
 
@@ -97,12 +97,13 @@ All verification ran directly against the compiled production build (`NODE_ENV=p
 - **Isolated Chromium CDP E2E (`verify_phase17_cdp.mjs`):** Passed across `360px`, `390px`, `768px`, `1366px`, `1920px` viewports, dark/light themes, PDF modal, To-Do creation, Coding Arena, Help & Support ticket submit, student logout, `/admin` -> `/admin/login` login, and Admin Support queue (`0` uncaught JS exceptions).
 - **Coding Arena & AI Suite (`verify_phase17_code_and_ai.mjs`):** Verified fail-closed `503` without DB, cache invalidation, live Judge0 CE `Accepted` runs for `Python`, `JS`, `C`, `C++`, `Java` + `Compilation Error` + `Wrong Answer` persistence, and `200` on all 5 tested AI endpoints.
 - **Domain Regression Suites (`verify_support_feedback.mjs`, `verify_post_deploy_all_8.mjs`, `verify_phase15_all.mjs`, `verify_phase10.mjs`):** All passed, proving zero-disk GridFS restart durability, cross-user `403` isolation, duplicate protections, and streak calculations.
-- **External / Host Limitations Observed:** Live Google Search grounding returned ungrounded fallback notices on current quota; direct live Render host probes could not resolve the deployed user `APP_URL` locally (`smart-study-buddy.onrender.com -> 404`, `smart-study-buddy-1.onrender.com -> 75s timeout`).
+- **Live Production Verification (`https://smart-study-buddy-1-8v08.onrender.com`):** Passed end-to-end (`verify_live_render_p17.mjs`): `/api/health` (`200`, warm `274ms`), HSTS/CORS strict origin checks, SPA nested routes, GridFS PDF (`Range 206`), To-Do/Roadmap persistence, Judge0 CE Python execution, Gemini AI chat-tutor, Support Ticket + private GridFS PNG, Feedback & Admin `401`/`403` RBAC isolation.
+- **External Service Notes:** Live Google Search grounding returned ungrounded fallback notices on current quota.
 
 ---
 
 ## 15. Security Implementation
-Covered end-to-end in [../../SECURITY.md](../../SECURITY.md): `bcryptjs` (`12` rounds), fail-closed JWT, RBAC & ownership guards, boundary NoSQL stripping, AST Markdown XSS mitigation, `pdf-lib` & PNG/JPEG/WebP magic-byte verification, rate limiters, hidden test stripping, `0` `npm audit --omit=dev` advisories, and `0` tracked secrets.
+Covered end-to-end in [SECURITY.md](../SECURITY.md): `bcryptjs` (`12` rounds), fail-closed JWT, RBAC & ownership guards, boundary NoSQL stripping, AST Markdown XSS mitigation, `pdf-lib` & PNG/JPEG/WebP magic-byte verification, rate limiters, hidden test stripping, `0` `npm audit --omit=dev` advisories, and `0` tracked secrets.
 
 ---
 
@@ -110,7 +111,7 @@ Covered end-to-end in [../../SECURITY.md](../../SECURITY.md): `bcryptjs` (`12` r
 1. Google Search live web grounding depends on active Gemini API quota/plan support and gracefully displays an honest disclaimer when unavailable.
 2. Public Judge0 CE is rate-limited under heavy traffic unless a dedicated Judge0/Piston instance is configured.
 3. Free Render tier exhibits cold-start sleep delays (~40–60s), and MongoDB Atlas M0 shares `512 MB` storage across collections and GridFS files.
-4. Automated live Render domain verification requires running the manual smoke checklist in `TESTING.md` on the user's configured Render `APP_URL`.
+4. Manual live smoke checks for future releases are documented in [TESTING.md](../TESTING.md).
 
 ---
 

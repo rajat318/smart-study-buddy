@@ -7,10 +7,10 @@ All notable verified milestones for **Smart Study Buddy** are documented in chro
 - Live Render service verified at `https://smart-study-buddy-1-8v08.onrender.com` (`MongoDB Atlas` connected, `Judge0 CE` sandbox active, `Gemini AI` configured, strict CORS/HSTS, GridFS range PDFs, Support & Notifications).
 
 ### Added
-- Comprehensive [docs/diagrams/ARCHITECTURE_DIAGRAMS.md](./docs/diagrams/ARCHITECTURE_DIAGRAMS.md) with 9 Mermaid architecture, auth, DB, AI, PYQ, GridFS, support, and Render pipeline diagrams.
-- Project submission package under `docs/submission/` (`PROJECT_REPORT.md`, `DEMO_SCRIPT.md`, `VIVA_QUESTIONS.md`, `SUBMISSION_CHECKLIST.md`, `PORTFOLIO_DESCRIPTION.md`).
+- Comprehensive [diagrams/ARCHITECTURE_DIAGRAMS.md](./diagrams/ARCHITECTURE_DIAGRAMS.md) with 9 Mermaid architecture, auth, DB, AI, PYQ, GridFS, support, and Render pipeline diagrams.
+- Project submission package under [`docs/submission/`](./submission/PROJECT_REPORT.md) (`PROJECT_REPORT.md`, `DEMO_SCRIPT.md`, `VIVA_QUESTIONS.md`, `SUBMISSION_CHECKLIST.md`, `PORTFOLIO_DESCRIPTION.md`).
 - Standalone operational guides: [SECURITY.md](./SECURITY.md), [CHANGELOG.md](./CHANGELOG.md), [CONTRIBUTING.md](./CONTRIBUTING.md), [USER_GUIDE.md](./USER_GUIDE.md), [ADMIN_GUIDE.md](./ADMIN_GUIDE.md).
-- Genuine production-rendered UI screenshots captured in `docs/screenshots/`.
+- Genuine production-rendered UI screenshots captured in [`docs/screenshots/`](./screenshots/01-landing-page.png).
 
 ### Changed & Fixed (Phases 15–17)
 - **Phase 17 Final Audit (`5b79923`, `91736cf`):**

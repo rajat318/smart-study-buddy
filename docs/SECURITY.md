@@ -19,7 +19,7 @@ This document summarizes the implemented security controls, authentication safeg
 
 ## 3. Input Validation, Injection & XSS Defense
 - **NoSQL Operator Stripping:** `stripNoSqlOperators` removes `$*` keys and `.` paths from incoming `req.body` payloads and deletes `$*` or nested object values from `req.query`.
-- **Markdown XSS Protection:** [MarkdownRenderer.tsx](./src/components/MarkdownRenderer.tsx) renders Markdown through `react-markdown` + `remark-gfm` AST components without `dangerouslySetInnerHTML`, disables raw HTML execution, and restricts anchor href protocols (`http:`, `https:`, `mailto:`, relative `#`/`/` paths only).
+- **Markdown XSS Protection:** [MarkdownRenderer.tsx](../src/components/MarkdownRenderer.tsx) renders Markdown through `react-markdown` + `remark-gfm` AST components without `dangerouslySetInnerHTML`, disables raw HTML execution, and restricts anchor href protocols (`http:`, `https:`, `mailto:`, relative `#`/`/` paths only).
 - **AI Prompt Injection Guard:** User-supplied text, coding descriptions, and extracted PDF text passed to Gemini are cleaned via `sanitizeAcademicText` and wrapped in untrusted XML-style delimiters (`wrapUntrustedAcademicContent` + `PROMPT_INJECTION_GUARD`).
 - **HTTP Security Headers & CORS:**
   - `app.disable('x-powered-by')`

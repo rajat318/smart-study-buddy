@@ -1,6 +1,6 @@
 # Architecture Documentation — Smart Study Buddy
 
-> Visual Mermaid diagrams for all core workflows are available in [docs/diagrams/ARCHITECTURE_DIAGRAMS.md](./docs/diagrams/ARCHITECTURE_DIAGRAMS.md).
+> Visual Mermaid diagrams for all core workflows are available in [diagrams/ARCHITECTURE_DIAGRAMS.md](./diagrams/ARCHITECTURE_DIAGRAMS.md).
 
 ## 1. High-Level System Architecture
 
@@ -41,16 +41,16 @@ Smart Study Buddy uses a unified Node.js + Express backend (`server.ts`, compile
 
 ## 2. Frontend Architecture (`src/`)
 
-- **Routing ([src/main.tsx](./src/main.tsx), [src/routes.tsx](./src/routes.tsx)):**
+- **Routing ([src/main.tsx](../src/main.tsx), [src/routes.tsx](../src/routes.tsx)):**
   - Public entrypoints: `/`, `/login`, `/admin` (redirects to `/admin/login`), and `/admin/login`.
   - Student protected route (`StudentProtectedRoute`): `/dashboard` checks JWT expiry client-side and validates active/non-suspended status via `GET /api/auth/me`.
   - Admin protected route (`AdminProtectedRoute`): `/admin/dashboard` validates admin role via `GET /api/auth/admin/me`; logout redirects cleanly to `/admin/login`.
-- **Bundle & Code Splitting ([vite.config.ts](./vite.config.ts), [src/App.tsx](./src/App.tsx)):**
+- **Bundle & Code Splitting ([vite.config.ts](../vite.config.ts), [src/App.tsx](../src/App.tsx)):**
   - Vendor chunks split via `manualChunks`: `react-vendor`, `monaco-vendor`, `markdown-vendor`, `ui-vendor`.
   - Heavy modules (`CodingArena`, `PdfViewerModal`, `AdminLayout`, `HelpFeedbackHub`, `PyqHub`, `CareerRoadmaps`, all AI modals, `PomodoroTimer`, `TodoTracker`) load lazily with `<Suspense>` fallbacks.
-- **Markdown Security ([src/components/MarkdownRenderer.tsx](./src/components/MarkdownRenderer.tsx)):**
+- **Markdown Security ([src/components/MarkdownRenderer.tsx](../src/components/MarkdownRenderer.tsx)):**
   - Renders GFM headings, lists, tables, inline code, and `highlight.js`-highlighted code blocks with copy buttons purely through React elements (no `dangerouslySetInnerHTML`) and filters link protocols.
-- **Theme Management ([src/context/ThemeContext.tsx](./src/context/ThemeContext.tsx)):**
+- **Theme Management ([src/context/ThemeContext.tsx](../src/context/ThemeContext.tsx)):**
   - Toggles `dark` class on `<html>` across student and admin portals cleanly.
 
 ---
@@ -64,7 +64,7 @@ Smart Study Buddy uses a unified Node.js + Express backend (`server.ts`, compile
 
 ---
 
-## 4. AI Architecture ([src/services/geminiService.ts](./src/services/geminiService.ts))
+## 4. AI Architecture ([src/services/geminiService.ts](../src/services/geminiService.ts))
 
 - `@google/genai` executes strictly server-side (`GEMINI_API_KEY` never reaches frontend bundles).
 - Primary model defaults to `gemini-3.5-flash-lite`, with automatic fallback to `gemini-3.5-flash` on transient HTTP `429`/`502`/`503`/`504` failures.
@@ -73,7 +73,7 @@ Smart Study Buddy uses a unified Node.js + Express backend (`server.ts`, compile
 
 ---
 
-## 5. Persistent GridFS Storage ([src/services/pdfStorageService.ts](./src/services/pdfStorageService.ts))
+## 5. Persistent GridFS Storage ([src/services/pdfStorageService.ts](../src/services/pdfStorageService.ts))
 
 Three MongoDB GridFS buckets provide restart-safe binary persistence without paid S3/disk dependencies:
 1. **`academic_pdfs`:** Public published PDF Notes and approved/faculty PYQs streamed via `/uploads/*.pdf` with HTTP `Range` support (`206 Partial Content`).

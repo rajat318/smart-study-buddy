@@ -76,7 +76,7 @@ Express Server (server.ts -> dist/server.cjs)
    └── Mongoose 9 ODM (src/models/schemas.ts) + GridFS ─────► MongoDB Atlas (41 Collections)
 ```
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) and [docs/diagrams/ARCHITECTURE_DIAGRAMS.md](./docs/diagrams/ARCHITECTURE_DIAGRAMS.md) for detailed Mermaid architecture diagrams.
+See [Architecture Overview](./docs/ARCHITECTURE.md) and [Mermaid Diagrams](./docs/diagrams/ARCHITECTURE_DIAGRAMS.md) for detailed system flows.
 
 ---
 
@@ -136,7 +136,7 @@ All sensitive configuration is stored in server-side `.env.local` or host secret
 - `bcryptjs` password hashing (`12` rounds), fail-closed JWT enforcement (`7d`), and mid-session suspended student blocking (`403 ACCOUNT_SUSPENDED`).
 - Strict `verifyAdminToken` RBAC + `recordAdminAudit` immutable logging on all admin mutations.
 - Boundary NoSQL operator stripping (`stripNoSqlOperators`), AST-only Markdown XSS defense ([MarkdownRenderer.tsx](./src/components/MarkdownRenderer.tsx)), magic-byte PDF (`pdf-lib`) & raster PNG/JPEG/WebP image inspection, private GridFS quarantine/attachment streams, and hidden test-case stripping.
-- Production dependency audit (`npm audit --omit=dev --audit-level=moderate`): **0 vulnerabilities**. See [SECURITY.md](./SECURITY.md) for details.
+- Production dependency audit (`npm audit --omit=dev --audit-level=moderate`): **0 vulnerabilities**. See [Security Policy](./docs/SECURITY.md) for details.
 
 ---
 
@@ -157,18 +157,25 @@ All sensitive configuration is stored in server-side `.env.local` or host secret
 
 ---
 
-## Documentation Index
+## Documentation
 
-- [ARCHITECTURE.md](./ARCHITECTURE.md) & [Architecture Mermaid Diagrams](./docs/diagrams/ARCHITECTURE_DIAGRAMS.md)
-- [API_DOCUMENTATION.md](./API_DOCUMENTATION.md)
-- [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)
-- [SECURITY.md](./SECURITY.md)
-- [DEPLOYMENT.md](./DEPLOYMENT.md)
-- [TESTING.md](./TESTING.md)
-- [PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md)
-- [USER_GUIDE.md](./USER_GUIDE.md) & [ADMIN_GUIDE.md](./ADMIN_GUIDE.md)
-- [CHANGELOG.md](./CHANGELOG.md) & [CONTRIBUTING.md](./CONTRIBUTING.md)
-- [College Project Submission Report & Viva Prep](./docs/submission/PROJECT_REPORT.md)
+All project documentation is organized inside [`docs/`](./docs):
+
+### Architecture & Engineering References
+- [Architecture Overview](./docs/ARCHITECTURE.md) & [Mermaid Architecture Diagrams](./docs/diagrams/ARCHITECTURE_DIAGRAMS.md)
+- [REST API Documentation](./docs/API_DOCUMENTATION.md)
+- [Database Schema Documentation](./docs/DATABASE_SCHEMA.md)
+- [Deployment & Hosting Guide](./docs/DEPLOYMENT.md)
+
+### Security, Testing & Release Governance
+- [Security Architecture & Controls](./docs/SECURITY.md)
+- [Testing & Verification Guide](./docs/TESTING.md)
+- [Production Readiness Report](./docs/PRODUCTION_READINESS.md)
+- [Changelog](./docs/CHANGELOG.md) & [Contributing Guide](./docs/CONTRIBUTING.md)
+
+### User Guides & Project Submission
+- [Student User Guide](./docs/USER_GUIDE.md) & [Admin Portal Guide](./docs/ADMIN_GUIDE.md)
+- [College Project Report](./docs/submission/PROJECT_REPORT.md), [Demo Script](./docs/submission/DEMO_SCRIPT.md), [50 Viva Questions](./docs/submission/VIVA_QUESTIONS.md), [Submission Checklist](./docs/submission/SUBMISSION_CHECKLIST.md), & [Portfolio Summary](./docs/submission/PORTFOLIO_DESCRIPTION.md)
 
 ---
 

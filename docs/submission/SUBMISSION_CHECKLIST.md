@@ -17,10 +17,10 @@ Use this checklist before final faculty evaluation, viva, and archive submission
 
 ## 3. Documentation & Project Submission Artifacts
 - [x] [README.md](../../README.md) with real screenshots in `docs/screenshots/`
-- [x] [ARCHITECTURE.md](../../ARCHITECTURE.md) & [docs/diagrams/ARCHITECTURE_DIAGRAMS.md](../diagrams/ARCHITECTURE_DIAGRAMS.md) (9 Mermaid diagrams)
-- [x] [API_DOCUMENTATION.md](../../API_DOCUMENTATION.md) & [DATABASE_SCHEMA.md](../../DATABASE_SCHEMA.md)
-- [x] [SECURITY.md](../../SECURITY.md), [DEPLOYMENT.md](../../DEPLOYMENT.md), [TESTING.md](../../TESTING.md), [PRODUCTION_READINESS.md](../../PRODUCTION_READINESS.md)
-- [x] [USER_GUIDE.md](../../USER_GUIDE.md), [ADMIN_GUIDE.md](../../ADMIN_GUIDE.md), [CHANGELOG.md](../../CHANGELOG.md), [CONTRIBUTING.md](../../CONTRIBUTING.md)
+- [x] [ARCHITECTURE.md](../ARCHITECTURE.md) & [Mermaid Diagrams](../diagrams/ARCHITECTURE_DIAGRAMS.md) (9 Mermaid diagrams)
+- [x] [API_DOCUMENTATION.md](../API_DOCUMENTATION.md) & [DATABASE_SCHEMA.md](../DATABASE_SCHEMA.md)
+- [x] [SECURITY.md](../SECURITY.md), [DEPLOYMENT.md](../DEPLOYMENT.md), [TESTING.md](../TESTING.md), [PRODUCTION_READINESS.md](../PRODUCTION_READINESS.md)
+- [x] [USER_GUIDE.md](../USER_GUIDE.md), [ADMIN_GUIDE.md](../ADMIN_GUIDE.md), [CHANGELOG.md](../CHANGELOG.md), [CONTRIBUTING.md](../CONTRIBUTING.md)
 - [x] Academic Submission Report ([PROJECT_REPORT.md](./PROJECT_REPORT.md))
 - [x] [DEMO_SCRIPT.md](./DEMO_SCRIPT.md), [VIVA_QUESTIONS.md](./VIVA_QUESTIONS.md), and [PORTFOLIO_DESCRIPTION.md](./PORTFOLIO_DESCRIPTION.md)
 
