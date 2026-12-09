@@ -1,55 +1,55 @@
 # Database Schema Documentation — Smart Study Buddy
 
-All persistent data is managed with **Mongoose 9** (`src/models/schemas.ts`) backed by MongoDB (24 canonical collections). Every user-owned collection scopes queries and mutations by authenticated `userId` (`req.user.id`).
+All persistent data is managed with **Mongoose 9** (`src/models/schemas.ts`) backed by **MongoDB Atlas** across **41 live MongoDB collections** (standard collections + 3 MongoDB GridFS `*.files` / `*.chunks` binary buckets). Every user-owned collection enforces query and mutation isolation via `userId` (`req.user.id`).
 
 ---
 
-## 1. Collection Inventory
+## 1. Standard Collections Inventory
 
-| Collection | Model | Purpose | Key Unique / Compound Indexes |
+| Collection | Model | Purpose | Key Indexes |
 |---|---|---|---|
-| `platformusers` | `PlatformUserModel` | Student & Admin accounts (`bcryptjs` hashes, suspension status) | `id` (unique), `email` (unique), `status` |
-| `degrees` | `DegreeModel` | Supported degree programs & embedded specializations | `id`, `degreeId` |
-| `semesterconfigs` | `SemesterConfigModel` | Semester metadata per degree (`recordType: 'semester'`) & sync markers | `id`, `semesterId` (sparse), `degreeId` |
-| `subjects` | `SubjectModel` | Syllabus units, credits, topics, and track mapping | `id`, `subjectId`, `degreeId`, `specializationId`, `semester` |
-| `notes` | `NoteModel` | Rich markdown notes & seeded sample PDF note references | `id`, `noteId`, `subjectId`, `degreeId`, `semester` |
-| `pdfnotes` | `PdfNoteModel` | Admin-uploaded PDF Notes metadata (`fileUrl`, `fileSize`, `module`) | `_id`, `subjectId` |
-| `pyqs` | `PyqModel` | Published PYQs (`examYear`, `examType`, `sourceType`, `universityName`, `fileHash`, `fileUrl`) | `id` (unique), `degreeId`, `semester`, `subjectId`, `fileHash` |
-| `pyqcontributions` | `PyqContributionModel` | Quarantined student PYQ submissions, AI screening findings & moderation trail | `id` (unique), `contributorId`, `status`, `fileHash`, `submittedAt` |
-| `pyqreports` | `PyqReportModel` | Student-submitted issue reports on published PYQs & triage status | `id` (unique), `pyqId`, `reporterId`, `status` |
-| `resources` | `ResourceModel` | External learning links, reference books, and derived YouTube embeds | `id`, `resourceId`, `subjectId`, `degreeId`, `semester` |
-| `quizzes` | `QuizModel` | Curated and AI-generated MCQ question sets | `id` (unique), `subjectId`, `degreeId` |
-| `quizresults` | `QuizResultModel` | Student quiz attempt history and percentage scores | `id` (unique), `userId`, `quizId` |
-| `todos` | `TodoModel` | Student tasks with priority, category, dueDate, and study plan source key | `id` (unique), `{ userId, sourcePlanTaskKey }` (unique partial index) |
-| `studyplans` | `StudyPlanModel` | Personalized 4-week study plans & completed task tracking | `id` (unique), `userId` |
-| `focussessions` | `FocusSessionModel` | Pomodoro focus & break completions with duplicate protection | `id` (unique), `{ userId, sessionKey }` (unique compound) |
-| `roadmaps` | `CareerRoadmapModel` | Career path roadmaps, key skills, and milestones | `id` (unique), `degreeId` |
-| `roadmapprogresses` | `RoadmapProgressModel` | Student milestone completion state per career roadmap | `{ userId, roadmapId }` (unique compound) |
-| `problems` | `ProblemModel` | Coding Arena problems, multi-language starter code, and visible/hidden test cases | `id` (unique), `slug` (unique), `difficulty`, `category`, `degreeTrack` |
-| `codesubmissions` | `CodeSubmissionModel` | Authenticated student code submissions, verdicts, latency, memory | `id` (unique), `userId`, `problemId` |
-| `internshipopportunities` | `InternshipOpportunityModel` | Curated/admin internship listings with sample/verified metadata | `id` (unique), `degreeCategory`, `workMode`, `isPaid`, `isSample` |
-| `internshipbookmarks` | `InternshipBookmarkModel` | Saved internship bookmarks per student | `id` (unique), `userId`, `internshipId` |
-| `userapplications` | `UserApplicationModel` | Student Kanban internship application tracker & interview rounds | `id` (unique), `userId`, `status` |
-| `adminauditlogs` | `AdminAuditLogModel` | Persistent immutable audit trail of admin logins and mutations | `id` (unique), `adminId`, `action`, `entityType`, `createdAt` |
-| `aiusagelogs` | `AiUsageLogModel` | Gemini AI telemetry (`feature`, `status`, `statusCode`, `latencyMs`, `cached`) | `id` (unique), `feature`, `status`, `createdAt` |
+| `platformusers` | `PlatformUserModel` | Student & Admin accounts (`bcryptjs` 12-round hashes, suspension status) | `id` (unique), `email` (unique), `status` |
+| `degrees` | `DegreeModel` | Supported degree programs (`btech`, `bca`, `law`, `multimedia`) & specializations | `id`, `degreeId` |
+| `semesterconfigs` | `SemesterConfigModel` | Semester configs (`recordType: 'semester'`) & PYQ moderation setting (`setting-pyq-moderation`) | `id`, `semesterId` (sparse), `degreeId` |
+| `subjects` | `SubjectModel` | Syllabus units, credits, topics, and track mappings | `{ degreeId, semester, code }` |
+| `notes` | `NoteModel` | Rich markdown academic notes | `{ degreeId, semester, createdAt }` |
+| `pdfnotes` | `PdfNoteModel` | Uploaded PDF notes metadata (`fileUrl`, `fileSize`, `module`, `likedByUserIds`) | `{ degree, semester, uploadedAt }` |
+| `pyqs` | `PyqModel` | Published PYQs (`examYear`, `examType`, `sourceType`, `universityName`, `fileHash`) | `{ degreeId, semester, examYear }`, `fileHash` |
+| `pyqcontributions` | `PyqContributionModel` | Quarantined student PYQ submissions, AI findings & moderation audit trail | `{ contributorId, submittedAt }`, `{ status, submittedAt }`, `fileHash` |
+| `pyqreports` | `PyqReportModel` | Student issue reports on published PYQs & resolution status | `id`, `pyqId`, `reporterId`, `status` |
+| `resources` | `ResourceModel` | Verified external learning links, docs, books & YouTube embeds | `{ degreeId, semester }` |
+| `quizzes` | `QuizModel` | Curated & AI-generated MCQ sets | `id`, `subjectId`, `degreeId` |
+| `quizresults` | `QuizResultModel` | Student quiz score history & `attemptId` deduplication | `id`, `userId`, `quizId` |
+| `todos` | `TodoModel` | Student study tasks (`priority`, `category`, `dueDate`, `sourcePlanTaskKey`) | `{ userId, completed, dueDate }`, partial unique `{ userId, sourcePlanTaskKey }` |
+| `studyplans` | `StudyPlanModel` | Saved 4-week study timetables & completed task tracking | `id`, `userId` |
+| `focussessions` | `FocusSessionModel` | Pomodoro sessions with duplicate-preventing `sessionKey` | `{ userId, sessionKey }` (unique) |
+| `roadmaps` | `CareerRoadmapModel` | Career path roadmaps, key skills, stages, and milestones | `id`, `degreeId` |
+| `roadmapprogresses` | `RoadmapProgressModel` | Student milestone completion per career roadmap | `{ userId, roadmapId }` (unique) |
+| `problems` | `ProblemModel` | Coding Arena problems, multi-language templates, sample & hidden test cases | `id`, `slug` (unique), `difficulty`, `category` |
+| `codesubmissions` | `CodeSubmissionModel` | Authenticated student code submissions, verdicts, runtime, memory | `id`, `userId`, `problemId` |
+| `supporttickets` | `SupportTicketModel` | Private human support tickets (`ticketNumber`: `TKT-...`, status, priority, module) | `{ userId, createdAt }`, `{ status, category, priority, createdAt }` |
+| `supportmessages` | `SupportMessageModel` | Ordered conversation replies (`student` & `admin`) + optional private screenshot ref | `{ ticketId, createdAt }` |
+| `studentfeedbacks` | `StudentFeedbackModel` | Upserted single `overall_review` per student + `module_feedback` & `feature_request` history | `{ userId, feedbackType, createdAt }` |
+| `studentnotifications` | `StudentNotificationModel` | In-app notifications for admin replies, ticket status changes & resolutions | `{ userId, isRead, createdAt }` |
+| `adminauditlogs` | `AdminAuditLogModel` | Persistent audit trail of admin logins and mutations | `id`, `adminId`, `action`, `createdAt` |
+| `aiusagelogs` | `AiUsageLogModel` | Non-blocking Gemini telemetry (`feature`, `status`, `statusCode`, `latencyMs`, `cached`) | `id`, `feature`, `status`, `createdAt` |
+| `internshipopportunities`, `internshipbookmarks`, `userapplications`, `catalog*`, `managedsubjects`, `announcements`, `adminusers`, `users` | Legacy / Retained Catalog | Non-destructively preserved existing collections (`0` destructive migrations performed) | Preserved existing indexes |
 
 ---
 
-## 2. Core Relationships
+## 2. MongoDB GridFS Binary Buckets (6 Collections: `*.files` + `*.chunks`)
 
-- **`degrees` -> `semesterconfigs` & `subjects`:** Linked by `degreeId` (`btech`, `bca`, `law`, `multimedia`).
-- **`degrees.specializations` -> `subjects` & `platformusers`:** Linked via `specializationId` (`all` or specialization `id` such as `aiml`, `core`).
-- **`subjects` -> `pdfnotes`, `notes`, `pyqs`, `resources`, `quizzes`:** Linked via `subjectId`. Admin subject deletion checks references across `PdfNoteModel`, `PyqModel`, `ResourceModel`, and `NoteModel` and returns `HTTP 409` if linked content exists.
-- **`platformusers` -> Student Records (`userId`):** `todos`, `quizresults`, `studyplans`, `focussessions`, `roadmapprogresses`, `codesubmissions`, `internshipbookmarks`, `userapplications` all isolate queries by `userId`.
-- **`studyplans` -> `todos`:** When syncing study plan items to To-Dos, `TodoModel` stores `sourcePlanId` and `sourcePlanTaskKey`; the partial unique index `{ userId: 1, sourcePlanTaskKey: 1 }` guarantees idempotent sync without duplicate tasks.
-- **`problems` -> `codesubmissions`:** Linked via `problemId`; hidden test cases (`testCases[i].isHidden === true`) are stripped before API responses to `/api/coding/problems*`.
+- **`academic_pdfs.files` / `academic_pdfs.chunks`:** Stores published faculty PDF notes and approved PYQs permanently (`48/48` synced in Phase 17 audit).
+- **`quarantine_pdfs.files` / `quarantine_pdfs.chunks`:** Stores private unverified student PYQ PDFs prior to moderation/publication.
+- **`support_attachments.files` / `support_attachments.chunks`:** Stores validated private PNG/JPEG/WebP screenshots attached to support tickets or feedback, keyed by owner `userId`.
 
 ---
 
-## 3. Normalization & Security Transforms
+## 3. Core Relationships & Integrity Guards
 
-- **Password Redaction (`PlatformUserSchema`):** `toJSON` transform deletes `password`, `_id`, and `__v` and normalizes `id`. Server handlers also call `sanitizePlatformUser()` explicitly.
-- **NoSQL Injection Prevention:** `server.ts` enforces HTTP boundary sanitization (`stripNoSqlOperators`) stripping `$*` and `.` keys on request payloads before Mongoose queries execute.
-- **Startup Integrity Guards (`seedMongoDatabase` in `server.ts`):**
-  - Verifies zero plaintext passwords exist in `platformusers` (upgrades any unhashed records to 12-round bcrypt non-destructively).
-  - Backfills legacy `semesterconfigs` documents with null `semesterId` safely so unique index constraints are respected.
+- **Academic Links (`degrees` -> `subjects`, `semesterconfigs`, `notes`, `pdfnotes`, `pyqs`, `resources`):** Admin deletion of a `Subject` checks `PdfNoteModel`, `PyqModel`, `ResourceModel`, and `NoteModel` and returns `HTTP 409` if linked resources remain.
+- **Unique Deduplication Constraints:**
+  - `FocusSessionSchema`: compound unique index `{ userId: 1, sessionKey: 1 }`.
+  - `TodoSchema`: partial unique index `{ userId: 1, sourcePlanTaskKey: 1 }` prevents duplicate Study Plan -> To-Do sync entries.
+  - `StudentFeedbackModel`: `POST /api/feedback` upserts `{ userId, feedbackType: 'overall_review' }` so updating a star rating never inflates review counts.
+- **Sensitive Field Redaction:** `PlatformUserSchema` strips `password`, `_id`, and `__v` on `toJSON`, paired with `stripNoSqlOperators` on incoming HTTP payloads.

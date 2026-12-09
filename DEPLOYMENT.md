@@ -32,7 +32,7 @@ Why a single unified service instead of split static frontend + backend?
 |---|---|---|---|---|
 | **App Hosting (Backend + SPA)** | **Render Web Service** (Starter or Free) or **Railway** | Yes (Render Free / Railway Trial) | Render Free sleeps after 15 min idle (30–50s cold start; login automatically retries HTTP 503 wakeups) | **\$0/mo** (demo/sleeping) or **\$7/mo** (always-on) |
 | **Database** | **MongoDB Atlas M0** | Yes (Permanent Free Tier) | 512 MB storage, shared RAM; stores curriculum, user records, and GridFS PDF buckets | **\$0/mo** |
-| **PDF Storage** | **MongoDB GridFS (`academic_pdfs` & `quarantine_pdfs`)** | Yes (Included in MongoDB Atlas M0) | Persists faculty PDFs, published PYQs, and private quarantined submissions across Render restarts/redeploys with zero extra credentials; shared 512 MB free Atlas quota | **\$0/mo** |
+| **PDF & Image Storage** | **MongoDB GridFS (`academic_pdfs`, `quarantine_pdfs`, `support_attachments`)** | Yes (Included in MongoDB Atlas M0) | Persists faculty PDFs, published PYQs, private quarantined submissions, and private support screenshots across Render restarts/redeploys with zero extra credentials; shares the 512 MB Atlas M0 quota | **\$0/mo** |
 | **AI Service** | **Google Gemini API (AI Studio)** | Yes (Free rate-limited tier) | Subject to RPM/RPD quota limits; `gemini-3.5-flash-lite` + server caching minimize usage | **\$0/mo** (within free quota) |
 | **Coding Arena Execution** | **Judge0 CE (`https://ce.judge0.com`)** or self-hosted Judge0/Piston | Yes (`ce.judge0.com` free public sandbox, zero API key required) | Public Judge0 CE is rate-limited under heavy traffic; configurable via `JUDGE0_API_URL`/`JUDGE0_API_KEY` or `PISTON_API_URL` | **\$0/mo** (default) |
 
@@ -71,7 +71,7 @@ Set the following on the hosting provider (see `.env.example` for template):
 - `ADMIN_PASSWORD=<strong >= 12-char password>` (used on fresh production DB to initialize admin safely—never uses `'adminpassword'`)
 - `GEMINI_API_KEY=<Google AI Studio key>`
 - `GEMINI_MODEL=gemini-3.5-flash-lite`
-- `GEMINI_FALLBACK_MODEL=gemini-3.6-flash`
+- `GEMINI_FALLBACK_MODEL=gemini-3.5-flash`
 - `APP_URL=https://<your-domain>`
 - `ALLOWED_ORIGINS=https://<your-domain>`
 - `UPLOADS_DIR=/var/data/uploads` (when using a mounted persistent disk)
