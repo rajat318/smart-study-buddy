@@ -925,7 +925,6 @@ PyqContributionSchema.index({ contributorId: 1, submittedAt: -1 });
 PyqContributionSchema.index({ status: 1, submittedAt: -1 });
 TodoSchema.index({ userId: 1, completed: 1, dueDate: 1 });
 ResourceSchema.index({ degreeId: 1, semester: 1 });
-CareerRoadmapSchema.index({ degreeId: 1 });
 
 export const UserApplicationModel: Model<IUserApplicationDocument> =
   mongoose.models.UserApplication || mongoose.model<IUserApplicationDocument>('UserApplication', UserApplicationSchema);
