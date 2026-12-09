@@ -413,6 +413,27 @@ export const sendTutorTurn = async (params: {
   enableGrounding?: boolean;
 }): Promise<TutorTurnResult> => {
   const { systemInstruction, history, message, dedupeKey, enableGrounding = false } = params;
+  const trimmedHistory = history
+    .filter((h) => h && typeof h.text === 'string' && h.text.trim().length > 0)
+    .slice(-6);
+  const cacheKey = trimmedHistory.length === 0 && dedupeKey ? `tutor-cache:${dedupeKey}` : undefined;
+  const startedAt = Date.now();
+
+  if (cacheKey) {
+    const cached = responseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      emitUsageEvent({
+        feature: 'chat-tutor',
+        status: 'success',
+        statusCode: 200,
+        latencyMs: Date.now() - startedAt,
+        cached: true
+      });
+      return cached.value as TutorTurnResult;
+    }
+    responseCache.delete(cacheKey);
+  }
+
   if (dedupeKey && inflightRequests.has(dedupeKey)) {
     return (await inflightRequests.get(dedupeKey)) as TutorTurnResult;
   }
@@ -420,13 +441,10 @@ export const sendTutorTurn = async (params: {
   const work = (async (): Promise<TutorTurnResult> => {
     const ai = getGeminiClient();
 
-    const mappedHistory = history
-      .filter((h) => h && typeof h.text === 'string' && h.text.trim().length > 0)
-      .slice(-8)
-      .map((h) => ({
-        role: h.sender === 'user' ? ('user' as const) : ('model' as const),
-        parts: [{ text: sanitizeAcademicText(h.text, 4000) }]
-      }));
+    const mappedHistory = trimmedHistory.map((h) => ({
+      role: h.sender === 'user' ? ('user' as const) : ('model' as const),
+      parts: [{ text: sanitizeAcademicText(h.text, 2000) }]
+    }));
 
     // Ensure history starts with a user turn when non-empty (Gemini conversation contract)
     while (mappedHistory.length > 0 && mappedHistory[0].role !== 'user') {
@@ -489,16 +507,23 @@ export const sendTutorTurn = async (params: {
     if (!replyText) {
       throw new AiServiceError(502, 'AI_EMPTY_RESPONSE', 'Gemini AI returned an empty response. Please rephrase your question.');
     }
-    return {
+    const finalResult: TutorTurnResult = {
       text: replyText,
       grounded,
       groundingNote,
       citations
     };
+    if (cacheKey) {
+      pruneCacheIfNeeded();
+      responseCache.set(cacheKey, {
+        expiresAt: Date.now() + 5 * 60_000,
+        value: finalResult
+      });
+    }
+    return finalResult;
   })();
 
   if (dedupeKey) inflightRequests.set(dedupeKey, work);
-  const startedAt = Date.now();
   try {
     const reply = await work;
     emitUsageEvent({
