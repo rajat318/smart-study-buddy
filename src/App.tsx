@@ -184,7 +184,9 @@ export default function App({ adminOnly = false }: AppProps) {
 
     setNotesLoading(true);
     setNotesError('');
-    fetch(`/api/curriculum/subjects?degree=${selectedDegree.id}&specialization=${selectedSpecialization?.id || 'all'}`)
+    fetch(`/api/curriculum/subjects?degree=${selectedDegree.id}&specialization=${selectedSpecialization?.id || 'all'}`, {
+      headers: user?.token ? { Authorization: `Bearer ${user.token}` } : {}
+    })
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to load curriculum & notes.');
@@ -231,10 +233,10 @@ export default function App({ adminOnly = false }: AppProps) {
       });
   };
 
-  // Fetch and sync curriculum, notes, and PYQs when Degree or Branch changes
+  // Fetch and sync curriculum, notes, and PYQs when Degree, Branch, or Authenticated User changes
   useEffect(() => {
     fetchCurriculumAndMaterials();
-  }, [selectedDegree, selectedSpecialization]);
+  }, [selectedDegree, selectedSpecialization, user?.token]);
 
   const handleOpenPyqPreview = (paper: PyqPaper) => {
     const mapped: Note = {
@@ -323,15 +325,17 @@ export default function App({ adminOnly = false }: AppProps) {
     }
   };
 
-  // Handlers for Todos (Authenticated MongoDB Persistence)
+  // Handlers for Todos (Authenticated Persistence with truthful error propagation)
   const handleAddTodo = async (
     title: string,
     subject: string,
     priority: 'low' | 'medium' | 'high',
     dueDate: string,
     category: TodoItem['category'] = 'General'
-  ) => {
-    if (!user?.token) return;
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!user?.token) {
+      return { ok: false, error: 'Please sign in again to add study tasks.' };
+    }
     try {
       const res = await fetch('/api/todos', {
         method: 'POST',
@@ -347,13 +351,17 @@ export default function App({ adminOnly = false }: AppProps) {
           priority
         })
       });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.todo) {
-        setTodos((prev) => [data.todo, ...prev]);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Could not add task right now.' };
       }
+      if (data.todo) {
+        setTodos((prev) => (prev.some((t) => t.id === data.todo.id) ? prev : [data.todo, ...prev]));
+        return { ok: true };
+      }
+      return { ok: false, error: 'Task response was incomplete. Please try again.' };
     } catch {
-      // Do not silently fabricate persistent records
+      return { ok: false, error: 'Unable to reach the server. Please try again.' };
     }
   };
 
@@ -366,8 +374,10 @@ export default function App({ adminOnly = false }: AppProps) {
       dueDate: string;
       category: NonNullable<TodoItem['category']>;
     }
-  ) => {
-    if (!user?.token) return;
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!user?.token) {
+      return { ok: false, error: 'Please sign in again to edit study tasks.' };
+    }
     try {
       const res = await fetch(`/api/todos/${id}`, {
         method: 'PUT',
@@ -377,18 +387,24 @@ export default function App({ adminOnly = false }: AppProps) {
         },
         body: JSON.stringify(updates)
       });
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Could not update task right now.' };
+      }
       if (data.todo) {
         setTodos((prev) => prev.map((t) => (t.id === id ? data.todo : t)));
+        return { ok: true };
       }
+      return { ok: false, error: 'Task update returned an invalid response.' };
     } catch {
-      // keep existing server state
+      return { ok: false, error: 'Unable to reach the server. Please try again.' };
     }
   };
 
-  const handleToggleTodo = async (id: string, completed: boolean) => {
-    if (!user?.token) return;
+  const handleToggleTodo = async (id: string, completed: boolean): Promise<{ ok: boolean; error?: string }> => {
+    if (!user?.token) {
+      return { ok: false, error: 'Please sign in again to update study tasks.' };
+    }
     setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, completed } : t)));
     try {
       const res = await fetch(`/api/todos/${id}/toggle`, {
@@ -398,16 +414,25 @@ export default function App({ adminOnly = false }: AppProps) {
           Authorization: `Bearer ${user.token}`
         }
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, completed: !completed } : t)));
+        return { ok: false, error: data.error || 'Could not update task status.' };
       }
+      if (data.todo) {
+        setTodos((prev) => prev.map((t) => (t.id === id ? data.todo : t)));
+      }
+      return { ok: true };
     } catch {
       setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, completed: !completed } : t)));
+      return { ok: false, error: 'Unable to update task status right now.' };
     }
   };
 
-  const handleDeleteTodo = async (id: string) => {
-    if (!user?.token) return;
+  const handleDeleteTodo = async (id: string): Promise<{ ok: boolean; error?: string }> => {
+    if (!user?.token) {
+      return { ok: false, error: 'Please sign in again to delete study tasks.' };
+    }
     const prevTodos = todos;
     setTodos((prev) => prev.filter((t) => t.id !== id));
     try {
@@ -415,20 +440,45 @@ export default function App({ adminOnly = false }: AppProps) {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${user.token}` }
       });
-      if (!res.ok) setTodos(prevTodos);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setTodos(prevTodos);
+        return { ok: false, error: data.error || 'Could not delete task right now.' };
+      }
+      return { ok: true };
     } catch {
       setTodos(prevTodos);
+      return { ok: false, error: 'Unable to reach the server. Please try again.' };
     }
   };
 
   // Handler for Likes
-  const handleLikeNote = (noteId: string) => {
-    setNotes((prev) => prev.map((n) => (n.id === noteId ? { ...n, likes: n.likes + 1 } : n)));
+  const handleLikeNote = async (noteId: string) => {
     if (!user?.token) return;
-    fetch(`/api/notes/${noteId}/like`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${user.token}` }
-    }).catch(() => {});
+    try {
+      const res = await fetch(`/api/notes/${noteId}/like`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.token}` }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const updatedLikes = typeof data.likes === 'number' ? data.likes : undefined;
+      const likedByMe = Boolean(data.likedByMe ?? true);
+      setNotes((prev) =>
+        prev.map((n) =>
+          n.id === noteId
+            ? { ...n, likes: updatedLikes !== undefined ? updatedLikes : n.likes + 1, likedByMe }
+            : n
+        )
+      );
+      setSelectedNote((prev) =>
+        prev && prev.id === noteId
+          ? { ...prev, likes: updatedLikes !== undefined ? updatedLikes : prev.likes + 1, likedByMe }
+          : prev
+      );
+    } catch {
+      // keep existing persisted likes count
+    }
   };
 
   // Handler for Admin Publishing Notes

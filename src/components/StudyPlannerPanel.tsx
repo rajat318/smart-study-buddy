@@ -185,7 +185,7 @@ export const StudyPlannerPanel: React.FC<StudyPlannerPanelProps> = ({
             Saved Study Plans & Daily Progress ({selectedDegree.shortName} Sem {activeSemester})
           </h2>
           <p className="text-xs text-slate-300 mt-1 max-w-xl">
-            Track saved MongoDB timetables, mark weekly tasks complete, and push action items directly into your To-Do Tracker without duplicates.
+            Track your saved study timetables, mark weekly tasks complete, and push action items directly into your To-Do Tracker without duplicates.
           </p>
         </div>
 

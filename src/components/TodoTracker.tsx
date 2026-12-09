@@ -15,6 +15,8 @@ import { TodoItem } from '../types';
 type TodoStatusFilter = 'all' | 'pending' | 'completed' | 'overdue' | 'upcoming';
 type TodoCategory = NonNullable<TodoItem['category']>;
 
+type TodoActionResult = { ok: boolean; error?: string } | void;
+
 interface TodoTrackerProps {
   todos: TodoItem[];
   onAddTodo: (
@@ -23,7 +25,7 @@ interface TodoTrackerProps {
     priority: 'low' | 'medium' | 'high',
     dueDate: string,
     category?: TodoCategory
-  ) => Promise<void> | void;
+  ) => Promise<TodoActionResult> | TodoActionResult;
   onEditTodo?: (
     id: string,
     updates: {
@@ -33,12 +35,15 @@ interface TodoTrackerProps {
       dueDate: string;
       category: TodoCategory;
     }
-  ) => Promise<void> | void;
-  onToggleTodo: (id: string, completed: boolean) => void;
-  onDeleteTodo: (id: string) => void;
+  ) => Promise<TodoActionResult> | TodoActionResult;
+  onToggleTodo: (id: string, completed: boolean) => Promise<TodoActionResult> | TodoActionResult;
+  onDeleteTodo: (id: string) => Promise<TodoActionResult> | TodoActionResult;
 }
 
 const CATEGORIES: TodoCategory[] = ['General', 'Assignment', 'Revision', 'Lab', 'Exam', 'Study Plan'];
+
+const toLocalIsoDate = (date: Date): string =>
+  new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().split('T')[0];
 
 export const TodoTracker: React.FC<TodoTrackerProps> = ({
   todos,
@@ -47,8 +52,8 @@ export const TodoTracker: React.FC<TodoTrackerProps> = ({
   onToggleTodo,
   onDeleteTodo
 }) => {
-  const todayIso = useMemo(() => new Date().toISOString().split('T')[0], []);
-  const weekAheadIso = useMemo(() => new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0], []);
+  const todayIso = useMemo(() => toLocalIsoDate(new Date()), []);
+  const weekAheadIso = useMemo(() => toLocalIsoDate(new Date(Date.now() + 7 * 86400000)), []);
 
   const [newTitle, setNewTitle] = useState<string>('');
   const [newSubject, setNewSubject] = useState<string>('Core Subject');
@@ -61,6 +66,8 @@ export const TodoTracker: React.FC<TodoTrackerProps> = ({
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [feedback, setFeedback] = useState<string>('');
+  const [errorFeedback, setErrorFeedback] = useState<string>('');
+  const [submitting, setSubmitting] = useState<boolean>(false);
 
   // Editing modal state
   const [editingTodo, setEditingTodo] = useState<TodoItem | null>(null);
@@ -72,10 +79,27 @@ export const TodoTracker: React.FC<TodoTrackerProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
-    await onAddTodo(newTitle.trim(), newSubject.trim() || 'General Study', newPriority, newDueDate, newCategory);
-    setNewTitle('');
-    setFeedback('Task saved to MongoDB.');
+    if (!newTitle.trim() || submitting) return;
+    setSubmitting(true);
+    setFeedback('');
+    setErrorFeedback('');
+    try {
+      const result = await onAddTodo(
+        newTitle.trim(),
+        newSubject.trim() || 'General Study',
+        newPriority,
+        newDueDate,
+        newCategory
+      );
+      if (result && result.ok === false) {
+        setErrorFeedback(result.error || 'Could not add task right now.');
+        return;
+      }
+      setNewTitle('');
+      setFeedback('Task added successfully.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openEdit = (todo: TodoItem) => {
@@ -89,16 +113,49 @@ export const TodoTracker: React.FC<TodoTrackerProps> = ({
 
   const saveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingTodo || !editTitle.trim() || !onEditTodo) return;
-    await onEditTodo(editingTodo.id, {
-      title: editTitle.trim(),
-      subject: editSubject.trim() || 'General Study',
-      category: editCategory,
-      priority: editPriority,
-      dueDate: editDueDate
-    });
-    setEditingTodo(null);
-    setFeedback('Task updated.');
+    if (!editingTodo || !editTitle.trim() || !onEditTodo || submitting) return;
+    setSubmitting(true);
+    setFeedback('');
+    setErrorFeedback('');
+    try {
+      const result = await onEditTodo(editingTodo.id, {
+        title: editTitle.trim(),
+        subject: editSubject.trim() || 'General Study',
+        category: editCategory,
+        priority: editPriority,
+        dueDate: editDueDate
+      });
+      if (result && result.ok === false) {
+        setErrorFeedback(result.error || 'Could not update task right now.');
+        return;
+      }
+      setEditingTodo(null);
+      setFeedback('Task updated successfully.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggle = async (todo: TodoItem) => {
+    setErrorFeedback('');
+    const result = await onToggleTodo(todo.id, !todo.completed);
+    if (result && result.ok === false) {
+      setErrorFeedback(result.error || 'Could not update task status.');
+    }
+  };
+
+  const handleDelete = async (todo: TodoItem) => {
+    if (typeof window !== 'undefined' && !window.confirm(`Delete task "${todo.title}"?`)) {
+      return;
+    }
+    setFeedback('');
+    setErrorFeedback('');
+    const result = await onDeleteTodo(todo.id);
+    if (result && result.ok === false) {
+      setErrorFeedback(result.error || 'Could not delete task right now.');
+      return;
+    }
+    setFeedback('Task deleted successfully.');
   };
 
   const isOverdue = (t: TodoItem) => !t.completed && Boolean(t.dueDate) && t.dueDate < todayIso;
@@ -141,7 +198,7 @@ export const TodoTracker: React.FC<TodoTrackerProps> = ({
             <span>Study Tasks & Exam To-Do Tracker</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Organize revision goals, labs, assignments, and synced Study Plan items persisted in MongoDB.
+            Organize revision goals, labs, assignments, and synced Study Plan items.
           </p>
         </div>
 
@@ -169,10 +226,17 @@ export const TodoTracker: React.FC<TodoTrackerProps> = ({
         </div>
       </div>
 
+      {errorFeedback && (
+        <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-4 py-2 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+          <span>{errorFeedback}</span>
+          <button type="button" onClick={() => setErrorFeedback('')} className="font-bold underline">Dismiss</button>
+        </div>
+      )}
+
       {feedback && (
         <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
           <span>{feedback}</span>
-          <button onClick={() => setFeedback('')} className="font-bold underline">Dismiss</button>
+          <button type="button" onClick={() => setFeedback('')} className="font-bold underline">Dismiss</button>
         </div>
       )}
 
@@ -336,7 +400,9 @@ export const TodoTracker: React.FC<TodoTrackerProps> = ({
                 <div className="flex items-center gap-3.5 min-w-0">
                   <button
                     type="button"
-                    onClick={() => onToggleTodo(todo.id, !todo.completed)}
+                    onClick={() => handleToggle(todo)}
+                    title={todo.completed ? 'Undo completion' : 'Mark as complete'}
+                    aria-label={todo.completed ? `Undo completion for ${todo.title}` : `Mark ${todo.title} as complete`}
                     className={`w-5 h-5 rounded-lg border flex items-center justify-center shrink-0 transition-all ${
                       todo.completed
                         ? 'bg-emerald-600 border-emerald-600 text-white'
@@ -399,7 +465,7 @@ export const TodoTracker: React.FC<TodoTrackerProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => onDeleteTodo(todo.id)}
+                    onClick={() => handleDelete(todo)}
                     className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-400 hover:text-rose-600 transition-all"
                     title="Delete Task"
                   >
