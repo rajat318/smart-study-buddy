@@ -27,6 +27,19 @@ export interface GridFsFileMeta {
   metadata?: Record<string, any>;
 }
 
+export const listGridFsFilenames = async (bucketName: PdfBucketName): Promise<Set<string>> => {
+  const result = new Set<string>();
+  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) return result;
+  const bucket = getGridFsBucket(bucketName);
+  const docs = await bucket.find({}, { projection: { filename: 1, length: 1 } }).toArray();
+  for (const d of docs) {
+    if (d?.filename && (Number(d.length) || 0) > 64) {
+      result.add(String(d.filename));
+    }
+  }
+  return result;
+};
+
 export const findGridFsFile = async (
   bucketName: PdfBucketName,
   rawKey: string

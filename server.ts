@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import path from 'path';
 import fs from 'fs';
 import cors from 'cors';
+import compression from 'compression';
 import * as dotenv from 'dotenv';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
@@ -19,6 +20,7 @@ import {
 } from './src/utils/pdfUtils';
 import {
   deleteGridFsFile,
+  listGridFsFilenames,
   migrateLocalFileToGridFsIfNeeded,
   moveGridFsFile,
   readPdfBufferFromGridFs,
@@ -131,6 +133,15 @@ const signAuthToken = (payload: { id: string; email: string; role: 'student' | '
 
 // Middleware & Security Hardening
 app.disable('x-powered-by');
+app.use(
+  compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      if (req.path.startsWith('/uploads/') || req.path.endsWith('/file')) return false;
+      return compression.filter(req, res);
+    }
+  })
+);
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -645,15 +656,17 @@ async function seedMongoDatabase() {
       badge: sem.badge
     }))
   );
-  // Ensure existing platform users never keep plaintext passwords at rest
-  const allUsersForHashCheck = await PlatformUserModel.collection
-    .find({}, { projection: { _id: 1, password: 1 } })
+  // Ensure only non-bcrypt legacy passwords trigger reads (indexed/filtered query)
+  const unhashedUsers = await PlatformUserModel.collection
+    .find({ password: { $type: 'string', $ne: '', $not: /^\$2[aby]\$/ } }, { projection: { _id: 1, password: 1 } })
     .toArray();
-  for (const pu of allUsersForHashCheck as any[]) {
-    if (typeof pu.password === 'string' && pu.password.length > 0 && !isBcryptHash(pu.password)) {
-      const hashed = await bcrypt.hash(pu.password, BCRYPT_ROUNDS);
-      await PlatformUserModel.collection.updateOne({ _id: pu._id }, { $set: { password: hashed } });
-    }
+  if (unhashedUsers.length > 0) {
+    await Promise.all(
+      (unhashedUsers as any[]).map(async (pu) => {
+        const hashed = await bcrypt.hash(pu.password, BCRYPT_ROUNDS);
+        return PlatformUserModel.collection.updateOne({ _id: pu._id }, { $set: { password: hashed } });
+      })
+    );
   }
 
   const nullSemDocs = await SemesterConfigModel.collection
@@ -747,72 +760,104 @@ async function seedMongoDatabase() {
 
   let repairedCount = 0;
   const seedFileSizeMap = new Map<string, string>();
-  for (const [fileName, meta] of seedTargetMeta.entries()) {
-    const targetPath = path.join(notesUploadDirectory, fileName);
-    let existingValid = false;
-    if (fs.existsSync(targetPath)) {
-      const existingBuf = fs.readFileSync(targetPath);
-      const check = await validatePdfBuffer(existingBuf);
-      if (check.valid) {
-        existingValid = true;
-        seedFileSizeMap.set(`/uploads/notes/${fileName}`, formatPdfByteSize(existingBuf.length));
+  const seedVerifiedMarker = await configCol.findOne({ key: 'phase15-seed-pdfs-verified-v1' });
+  const existingAcademicKeys = await listGridFsFilenames('academic_pdfs');
+  const existingQuarantineKeys = await listGridFsFilenames('quarantine_pdfs');
+
+  if (!seedVerifiedMarker) {
+    for (const [fileName, meta] of seedTargetMeta.entries()) {
+      const targetPath = path.join(notesUploadDirectory, fileName);
+      let existingValid = false;
+      if (fs.existsSync(targetPath)) {
+        const existingBuf = fs.readFileSync(targetPath);
+        const check = await validatePdfBuffer(existingBuf);
+        if (check.valid) {
+          existingValid = true;
+          seedFileSizeMap.set(`/uploads/notes/${fileName}`, formatPdfByteSize(existingBuf.length));
+        }
+      }
+      if (!existingValid) {
+        const generatedBuf = await generateSampleAcademicPdf(meta);
+        fs.writeFileSync(targetPath, generatedBuf);
+        seedFileSizeMap.set(`/uploads/notes/${fileName}`, formatPdfByteSize(generatedBuf.length));
+        repairedCount += 1;
       }
     }
-    if (!existingValid) {
-      const generatedBuf = await generateSampleAcademicPdf(meta);
-      fs.writeFileSync(targetPath, generatedBuf);
-      seedFileSizeMap.set(`/uploads/notes/${fileName}`, formatPdfByteSize(generatedBuf.length));
-      repairedCount += 1;
+
+    if (repairedCount > 0) {
+      console.log(`Repaired ${repairedCount} invalid/missing sample seed PDF files with valid multi-page documents.`);
     }
+
+    // Synchronize accurate disk fileSize metadata cleanly without mutating user-uploaded or unrelated fields
+    await Promise.all([
+      ...(seededNoteDocs as any[])
+        .filter((doc) => {
+          const url = String(doc.downloadUrl || doc.fileUrl || '');
+          const realSize = seedFileSizeMap.get(url);
+          return Boolean(realSize) && doc.fileSize !== realSize;
+        })
+        .map((doc) => {
+          const url = String(doc.downloadUrl || doc.fileUrl || '');
+          return NoteModel.updateOne({ _id: doc._id }, { $set: { fileSize: seedFileSizeMap.get(url) } });
+        }),
+      ...(seededPdfNoteDocs as any[])
+        .filter((doc) => {
+          const url = String(doc.fileUrl || '');
+          const realSize = seedFileSizeMap.get(url);
+          return Boolean(realSize) && doc.fileSize !== realSize;
+        })
+        .map((doc) => {
+          const url = String(doc.fileUrl || '');
+          return PdfNoteModel.updateOne({ _id: doc._id }, { $set: { fileSize: seedFileSizeMap.get(url) } });
+        })
+    ]);
+
+    await configCol.updateOne(
+      { key: 'phase15-seed-pdfs-verified-v1' },
+      { $set: { key: 'phase15-seed-pdfs-verified-v1', verifiedAt: new Date() } },
+      { upsert: true }
+    );
   }
 
-  if (repairedCount > 0) {
-    console.log(`Repaired ${repairedCount} invalid/missing sample seed PDF files with valid multi-page documents.`);
-  }
-
-  // Synchronize accurate disk fileSize metadata cleanly without mutating user-uploaded or unrelated fields
-  await Promise.all([
-    ...(seededNoteDocs as any[])
-      .filter((doc) => {
-        const url = String(doc.downloadUrl || doc.fileUrl || '');
-        const realSize = seedFileSizeMap.get(url);
-        return Boolean(realSize) && doc.fileSize !== realSize;
-      })
-      .map((doc) => {
-        const url = String(doc.downloadUrl || doc.fileUrl || '');
-        return NoteModel.updateOne({ _id: doc._id }, { $set: { fileSize: seedFileSizeMap.get(url) } });
-      }),
-    ...(seededPdfNoteDocs as any[])
-      .filter((doc) => {
-        const url = String(doc.fileUrl || '');
-        const realSize = seedFileSizeMap.get(url);
-        return Boolean(realSize) && doc.fileSize !== realSize;
-      })
-      .map((doc) => {
-        const url = String(doc.fileUrl || '');
-        return PdfNoteModel.updateOne({ _id: doc._id }, { $set: { fileSize: seedFileSizeMap.get(url) } });
-      })
-  ]);
-
-  // Idempotently mirror existing local PDFs into MongoDB GridFS so files survive container restarts/redeploys
+  // Idempotently mirror missing local PDFs into MongoDB GridFS in parallel using 2 single-query filename sets
   try {
+    const migrationTasks: Promise<unknown>[] = [];
     for (const fileName of seedTargetMeta.keys()) {
-      const localPath = path.join(notesUploadDirectory, fileName);
-      await migrateLocalFileToGridFsIfNeeded('academic_pdfs', `notes/${fileName}`, localPath, { source: 'seed-note' });
+      const storageKey = `notes/${fileName}`;
+      if (!existingAcademicKeys.has(storageKey)) {
+        const localPath = path.join(notesUploadDirectory, fileName);
+        migrationTasks.push(
+          migrateLocalFileToGridFsIfNeeded('academic_pdfs', storageKey, localPath, { source: 'seed-note' })
+        );
+      }
     }
     for (const doc of seededPdfNoteDocs as any[]) {
       const url = String(doc.fileUrl || '');
-      const localPath = safeResolveUploadPath(url);
-      if (localPath && url.startsWith('/uploads/')) {
-        await migrateLocalFileToGridFsIfNeeded('academic_pdfs', url.slice('/uploads/'.length), localPath, { source: 'faculty-note' });
+      if (url.startsWith('/uploads/')) {
+        const storageKey = url.slice('/uploads/'.length);
+        if (!existingAcademicKeys.has(storageKey)) {
+          const localPath = safeResolveUploadPath(url);
+          if (localPath) {
+            migrationTasks.push(
+              migrateLocalFileToGridFsIfNeeded('academic_pdfs', storageKey, localPath, { source: 'faculty-note' })
+            );
+          }
+        }
       }
     }
-    const existingPyqDocs = await PyqModel.find({}, { fileUrl: 1, title: 1 }).lean();
+    const existingPyqDocs = await PyqModel.find({}, { fileUrl: 1 }).lean();
     for (const pyq of existingPyqDocs as any[]) {
       const url = String(pyq.fileUrl || '');
-      const localPath = safeResolveUploadPath(url);
-      if (localPath && url.startsWith('/uploads/')) {
-        await migrateLocalFileToGridFsIfNeeded('academic_pdfs', url.slice('/uploads/'.length), localPath, { source: 'published-pyq' });
+      if (url.startsWith('/uploads/')) {
+        const storageKey = url.slice('/uploads/'.length);
+        if (!existingAcademicKeys.has(storageKey)) {
+          const localPath = safeResolveUploadPath(url);
+          if (localPath) {
+            migrationTasks.push(
+              migrateLocalFileToGridFsIfNeeded('academic_pdfs', storageKey, localPath, { source: 'published-pyq' })
+            );
+          }
+        }
       }
     }
     const existingContribs = await PyqContributionModel.find(
@@ -820,10 +865,16 @@ async function seedMongoDatabase() {
       { quarantineFileName: 1 }
     ).lean();
     for (const c of existingContribs as any[]) {
-      if (c.quarantineFileName) {
-        const qPath = path.resolve(pyqQuarantineDirectory, path.basename(String(c.quarantineFileName)));
-        await migrateLocalFileToGridFsIfNeeded('quarantine_pdfs', path.basename(String(c.quarantineFileName)), qPath, { source: 'quarantine-pyq' });
+      const qKey = c.quarantineFileName ? path.basename(String(c.quarantineFileName)) : '';
+      if (qKey && !existingQuarantineKeys.has(qKey)) {
+        const qPath = path.resolve(pyqQuarantineDirectory, qKey);
+        migrationTasks.push(
+          migrateLocalFileToGridFsIfNeeded('quarantine_pdfs', qKey, qPath, { source: 'quarantine-pyq' })
+        );
       }
+    }
+    if (migrationTasks.length > 0) {
+      await Promise.all(migrationTasks);
     }
   } catch (gridErr) {
     console.warn('Non-fatal warning during startup GridFS migration:', gridErr);
@@ -1152,6 +1203,65 @@ const recordAdminAudit = async (
   }
 };
 
+// Safe public-only catalog TTL cache (NEVER store private student records here)
+const PUBLIC_CACHE_TTL_MS = 120_000;
+const MAX_PUBLIC_CACHE_KEYS = 250;
+const publicCatalogCache = new Map<string, { expiresAt: number; value: any }>();
+
+const invalidatePublicCatalogCache = () => {
+  publicCatalogCache.clear();
+};
+
+const getCachedPublicJson = async <T>(key: string, loader: () => Promise<T>, ttlMs = PUBLIC_CACHE_TTL_MS): Promise<T> => {
+  const existing = publicCatalogCache.get(key);
+  if (existing && existing.expiresAt > Date.now()) {
+    return existing.value as T;
+  }
+  publicCatalogCache.delete(key);
+  const value = await loader();
+  if (publicCatalogCache.size >= MAX_PUBLIC_CACHE_KEYS) {
+    const oldestKey = publicCatalogCache.keys().next().value;
+    if (oldestKey) publicCatalogCache.delete(oldestKey);
+  }
+  publicCatalogCache.set(key, { expiresAt: Date.now() + ttlMs, value });
+  return value;
+};
+
+const applyOptionalPagination = <T>(items: T[], query: Record<string, any>): T[] => {
+  const rawLimit = Number(query.limit);
+  const rawPage = Number(query.page);
+  if (!Number.isFinite(rawLimit) || rawLimit <= 0) return items;
+  const safeLimit = Math.min(200, Math.max(1, Math.trunc(rawLimit)));
+  const safePage = Number.isFinite(rawPage) && rawPage >= 1 ? Math.trunc(rawPage) : 1;
+  const offset = (safePage - 1) * safeLimit;
+  return items.slice(offset, offset + safeLimit);
+};
+
+const getLikedNoteIdSetForUser = async (viewerUserId: string): Promise<Set<string>> => {
+  const [likedNotes, likedPdfs] = await Promise.all([
+    NoteModel.find({ likedByUserIds: viewerUserId }, { id: 1 }).lean(),
+    PdfNoteModel.find({ likedByUserIds: viewerUserId }, { _id: 1 }).lean()
+  ]);
+  const ids = new Set<string>();
+  for (const n of likedNotes as any[]) {
+    if (n?.id) ids.add(String(n.id));
+  }
+  for (const p of likedPdfs as any[]) {
+    if (p?._id) ids.add(p._id.toString());
+  }
+  return ids;
+};
+
+// Automatically invalidate public catalog cache after any successful Admin mutation
+app.use('/api/admin', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) invalidatePublicCatalogCache();
+    });
+  }
+  next();
+});
+
 const requireDatabase = async (res: express.Response): Promise<boolean> => {
   await dbConnectionPromise;
   if (mongoose.connection.readyState !== 1) {
@@ -1394,11 +1504,13 @@ const verifyAdminToken = (req: express.Request, res: express.Response, next: exp
 // ===================================================================
 
 const buildHealthPayload = async () => {
-  await Promise.race([
-    dbConnectionPromise,
-    new Promise<void>((resolve) => setTimeout(resolve, 1500))
-  ]);
   const mongoConfigured = Boolean(process.env.MONGODB_URI?.trim());
+  if (mongoConfigured && mongoose.connection.readyState !== 1) {
+    await Promise.race([
+      dbConnectionPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 800))
+    ]);
+  }
   const readyState = mongoose.connection.readyState;
   const dbReady = readyState === 1;
   const stateLabel =
@@ -1452,14 +1564,18 @@ app.get(['/api/health', '/healthz'], async (_req, res) => {
 app.get('/api/curriculum/degrees', async (_req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
-    const docs = await DegreeModel.find().lean();
-    const degrees = docs.length > 0
-      ? docs.map((d: any) => ({ ...d, id: d.id || d.degreeId }))
-      : SUPPORTED_DEGREES;
-    return res.json({
-      degrees,
-      totalDegrees: degrees.length
+    const payload = await getCachedPublicJson('degrees:all', async () => {
+      const docs = await DegreeModel.find().lean();
+      const degrees = docs.length > 0
+        ? docs.map((d: any) => ({ ...d, id: d.id || d.degreeId }))
+        : SUPPORTED_DEGREES;
+      return {
+        degrees,
+        totalDegrees: degrees.length
+      };
     });
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+    return res.json(payload);
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to load degrees.' });
   }
@@ -1475,67 +1591,85 @@ app.get('/api/curriculum/subjects', optionalAuthenticateToken, async (req, res) 
 
     const degreeId = normalizeDegreeId(rawDegree);
     const specLower = rawSpec.toLowerCase().replace(/[^a-z0-9-]/g, '');
+    const cacheKey = `subjects:${degreeId}:${specLower || 'all'}:${rawSemester ?? 'all'}:${search}`;
 
-    const subjectQuery: Record<string, any> = { degreeId };
-    if (rawSemester !== null && !isNaN(rawSemester)) {
-      subjectQuery.semester = rawSemester;
-    }
+    const basePayload = await getCachedPublicJson(cacheKey, async () => {
+      const subjectQuery: Record<string, any> = { degreeId };
+      if (rawSemester !== null && !isNaN(rawSemester)) {
+        subjectQuery.semester = rawSemester;
+      }
+      const resQuery: Record<string, any> = { $or: [{ degreeId }, { degreeId: { $exists: false } }, { degreeId: null }] };
+      if (rawSemester !== null && !isNaN(rawSemester)) resQuery.semester = rawSemester;
 
-    const dbSubjects = await SubjectModel.find(subjectQuery).sort({ semester: 1, code: 1 }).lean();
-    let matchedSubjects: Subject[] = (dbSubjects as any[]).map((s) => ({
-      ...s,
-      id: String(s.id || s.subjectId || s._id),
-      topics: Array.isArray(s.topics) ? s.topics : []
-    }));
+      const [dbSubjects, allDegreeNotes, dbResources, degreeDoc, dbSemesters] = await Promise.all([
+        SubjectModel.find(subjectQuery).sort({ semester: 1, code: 1 }).lean(),
+        getMergedNotesFromDb(degreeId, rawSemester, null),
+        ResourceModel.find(resQuery).sort({ createdAt: -1 }).lean(),
+        DegreeModel.findOne({ $or: [{ id: degreeId }, { degreeId }] }).lean(),
+        SemesterConfigModel.find({ recordType: 'semester', degreeId }).sort({ number: 1 }).lean()
+      ]);
 
-    if (specLower && specLower !== 'all') {
-      matchedSubjects = matchedSubjects.filter((s) => {
-        if (!s.specializationId || s.specializationId === 'all') return true;
-        const sSpec = s.specializationId.toLowerCase();
-        return sSpec.includes(specLower) || specLower.includes(sSpec);
+      let matchedSubjects: Subject[] = (dbSubjects as any[]).map((s) => ({
+        ...s,
+        id: String(s.id || s.subjectId || s._id),
+        topics: Array.isArray(s.topics) ? s.topics : []
+      }));
+
+      if (specLower && specLower !== 'all') {
+        matchedSubjects = matchedSubjects.filter((s) => {
+          if (!s.specializationId || s.specializationId === 'all') return true;
+          const sSpec = s.specializationId.toLowerCase();
+          return sSpec.includes(specLower) || specLower.includes(sSpec);
+        });
+      }
+
+      if (search) {
+        matchedSubjects = matchedSubjects.filter(
+          (s) =>
+            s.name.toLowerCase().includes(search) ||
+            s.code.toLowerCase().includes(search) ||
+            (s.description || '').toLowerCase().includes(search) ||
+            s.topics.some((t) => t.toLowerCase().includes(search))
+        );
+      }
+
+      const subjectIds = new Set(matchedSubjects.map((s) => s.id));
+      const matchedNotes = allDegreeNotes.filter((n) => {
+        if (subjectIds.has(n.subjectId)) return true;
+        return !n.degreeId || n.degreeId === degreeId;
       });
-    }
 
-    if (search) {
-      matchedSubjects = matchedSubjects.filter(
-        (s) =>
-          s.name.toLowerCase().includes(search) ||
-          s.code.toLowerCase().includes(search) ||
-          (s.description || '').toLowerCase().includes(search) ||
-          s.topics.some((t) => t.toLowerCase().includes(search))
-      );
-    }
+      const subjectsWithCounts = await attachDynamicCountsToSubjects(matchedSubjects);
+      const matchedResources = (dbResources as any[]).map((r) => ({ ...r, id: String(r.id || r.resourceId || r._id) }));
+      const degreeInfo = degreeDoc
+        ? { ...degreeDoc, id: (degreeDoc as any).id || (degreeDoc as any).degreeId }
+        : (SUPPORTED_DEGREES.find((d) => d.id === degreeId) || SUPPORTED_DEGREES[0]);
+      const semestersList = dbSemesters.length > 0
+        ? dbSemesters.map((s: any) => ({ ...s, id: s.id || `sem-${degreeId}-${s.number}` }))
+        : (DEGREE_SEMESTERS[degreeId] || DEGREE_SEMESTERS['btech']);
 
-    const viewerUserId = (req as any).user?.id ? String((req as any).user.id) : null;
-    const allDegreeNotes = await getMergedNotesFromDb(degreeId, rawSemester, viewerUserId);
-    const subjectIds = new Set(matchedSubjects.map((s) => s.id));
-    const matchedNotes = allDegreeNotes.filter((n) => {
-      if (subjectIds.has(n.subjectId)) return true;
-      return !n.degreeId || n.degreeId === degreeId;
+      return {
+        degree: degreeInfo,
+        specialization: rawSpec || 'all',
+        semester: rawSemester,
+        semesters: semestersList,
+        subjects: subjectsWithCounts,
+        notes: matchedNotes,
+        resources: matchedResources
+      };
     });
 
-    const subjectsWithCounts = await attachDynamicCountsToSubjects(matchedSubjects);
+    const viewerUserId = (req as any).user?.id ? String((req as any).user.id) : null;
+    if (!viewerUserId) {
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      return res.json(basePayload);
+    }
 
-    const resQuery: Record<string, any> = { $or: [{ degreeId }, { degreeId: { $exists: false } }, { degreeId: null }] };
-    if (rawSemester !== null && !isNaN(rawSemester)) resQuery.semester = rawSemester;
-    const dbResources = await ResourceModel.find(resQuery).sort({ createdAt: -1 }).lean();
-    const matchedResources = (dbResources as any[]).map((r) => ({ ...r, id: String(r.id || r.resourceId || r._id) }));
-
-    const degreeDoc = await DegreeModel.findOne({ $or: [{ id: degreeId }, { degreeId }] }).lean();
-    const degreeInfo = degreeDoc ? { ...degreeDoc, id: (degreeDoc as any).id || (degreeDoc as any).degreeId } : (SUPPORTED_DEGREES.find((d) => d.id === degreeId) || SUPPORTED_DEGREES[0]);
-    const dbSemesters = await SemesterConfigModel.find({ recordType: 'semester', degreeId }).sort({ number: 1 }).lean();
-    const semestersList = dbSemesters.length > 0
-      ? dbSemesters.map((s: any) => ({ ...s, id: s.id || `sem-${degreeId}-${s.number}` }))
-      : (DEGREE_SEMESTERS[degreeId] || DEGREE_SEMESTERS['btech']);
-
+    const likedSet = await getLikedNoteIdSetForUser(viewerUserId);
+    res.setHeader('Cache-Control', 'private, no-store');
     return res.json({
-      degree: degreeInfo,
-      specialization: rawSpec || 'all',
-      semester: rawSemester,
-      semesters: semestersList,
-      subjects: subjectsWithCounts,
-      notes: matchedNotes,
-      resources: matchedResources
+      ...basePayload,
+      notes: basePayload.notes.map((n: Note) => ({ ...n, likedByMe: likedSet.has(n.id) }))
     });
   } catch (err: any) {
     console.error('Curriculum Subjects Query Error:', err);
@@ -2714,61 +2848,68 @@ app.get('/api/pyqs', async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
     const { degree, specialization, semester, subjectId, examYear, examType, search } = req.query;
-    const query: Record<string, any> = {};
-    if (degree) query.degreeId = normalizeDegreeId(String(degree));
-    if (semester) query.semester = Number(semester);
-    if (subjectId) query.subjectId = String(subjectId);
-    if (examYear) query.examYear = Number(examYear);
-    if (examType && examType !== 'all') query.examType = String(examType);
+    const cacheKey = `pyqs:${degree || 'all'}:${specialization || 'all'}:${semester || 'all'}:${subjectId || ''}:${examYear || ''}:${examType || ''}:${search || ''}`;
 
-    const docs = await PyqModel.find(query).sort({ examYear: -1, uploadedAt: -1 }).lean();
-    let list = (docs as any[]).map((p) => {
-      const sourceType: PyqSourceType =
-        p.sourceType === 'Community Contributed · AI Screened' || p.sourceType === 'Admin Reviewed'
-          ? p.sourceType
-          : 'Faculty Uploaded';
-      const displayAttribution =
-        p.shareAttributionConsent && p.contributorName ? String(p.contributorName).trim() : undefined;
-      return {
-        id: String(p.id || p._id),
-        title: String(p.title || ''),
-        universityName: String(p.universityName || ''),
-        degreeId: normalizeDegreeId(p.degreeId),
-        specializationId: p.specializationId || 'all',
-        semester: Number(p.semester) || 1,
-        subjectId: String(p.subjectId || ''),
-        subjectName: String(p.subjectName || ''),
-        subjectCode: String(p.subjectCode || ''),
-        examYear: Number(p.examYear),
-        examType: p.examType,
-        sourceType,
-        contributorName: displayAttribution,
-        description: String(p.description || ''),
-        fileUrl: String(p.fileUrl || ''),
-        fileName: String(p.fileName || ''),
-        fileSize: String(p.fileSize || ''),
-        uploadedBy: sourceType === 'Faculty Uploaded' ? 'Faculty' : displayAttribution || 'Student Contributor',
-        uploadedAt: String(p.uploadedAt || '')
-      };
+    const list = await getCachedPublicJson(cacheKey, async () => {
+      const query: Record<string, any> = {};
+      if (degree) query.degreeId = normalizeDegreeId(String(degree));
+      if (semester) query.semester = Number(semester);
+      if (subjectId) query.subjectId = String(subjectId);
+      if (examYear) query.examYear = Number(examYear);
+      if (examType && examType !== 'all') query.examType = String(examType);
+
+      const docs = await PyqModel.find(query).sort({ examYear: -1, uploadedAt: -1 }).lean();
+      let items = (docs as any[]).map((p) => {
+        const sourceType: PyqSourceType =
+          p.sourceType === 'Community Contributed · AI Screened' || p.sourceType === 'Admin Reviewed'
+            ? p.sourceType
+            : 'Faculty Uploaded';
+        const displayAttribution =
+          p.shareAttributionConsent && p.contributorName ? String(p.contributorName).trim() : undefined;
+        return {
+          id: String(p.id || p._id),
+          title: String(p.title || ''),
+          universityName: String(p.universityName || ''),
+          degreeId: normalizeDegreeId(p.degreeId),
+          specializationId: p.specializationId || 'all',
+          semester: Number(p.semester) || 1,
+          subjectId: String(p.subjectId || ''),
+          subjectName: String(p.subjectName || ''),
+          subjectCode: String(p.subjectCode || ''),
+          examYear: Number(p.examYear),
+          examType: p.examType,
+          sourceType,
+          contributorName: displayAttribution,
+          description: String(p.description || ''),
+          fileUrl: String(p.fileUrl || ''),
+          fileName: String(p.fileName || ''),
+          fileSize: String(p.fileSize || ''),
+          uploadedBy: sourceType === 'Faculty Uploaded' ? 'Faculty' : displayAttribution || 'Student Contributor',
+          uploadedAt: String(p.uploadedAt || '')
+        };
+      });
+
+      if (specialization && String(specialization).toLowerCase() !== 'all') {
+        const targetSpec = String(specialization).toLowerCase();
+        items = items.filter((p) => !p.specializationId || p.specializationId === 'all' || String(p.specializationId).toLowerCase() === targetSpec);
+      }
+      if (search) {
+        const q = String(search).toLowerCase();
+        items = items.filter(
+          (p) =>
+            String(p.title || '').toLowerCase().includes(q) ||
+            String(p.subjectName || '').toLowerCase().includes(q) ||
+            String(p.subjectCode || '').toLowerCase().includes(q) ||
+            String(p.universityName || '').toLowerCase().includes(q) ||
+            String(p.examYear || '').includes(q)
+        );
+      }
+      return items;
     });
 
-    if (specialization && String(specialization).toLowerCase() !== 'all') {
-      const targetSpec = String(specialization).toLowerCase();
-      list = list.filter((p) => !p.specializationId || p.specializationId === 'all' || String(p.specializationId).toLowerCase() === targetSpec);
-    }
-    if (search) {
-      const q = String(search).toLowerCase();
-      list = list.filter(
-        (p) =>
-          String(p.title || '').toLowerCase().includes(q) ||
-          String(p.subjectName || '').toLowerCase().includes(q) ||
-          String(p.subjectCode || '').toLowerCase().includes(q) ||
-          String(p.universityName || '').toLowerCase().includes(q) ||
-          String(p.examYear || '').includes(q)
-      );
-    }
-
-    return res.json({ pyqs: list });
+    const paged = applyOptionalPagination(list, req.query as Record<string, any>);
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+    return res.json({ pyqs: paged, total: list.length });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to load PYQs.' });
   }
@@ -3057,6 +3198,7 @@ const publishQuarantinedContribution = async (
     timestamp: nowIso
   });
   await contributionDoc.save();
+  invalidatePublicCatalogCache();
 
   return createdPyq;
 };
@@ -4320,7 +4462,10 @@ app.get('/api/notes', optionalAuthenticateToken, async (req, res) => {
     const dId = degree ? normalizeDegreeId(String(degree)) : null;
     const semNum = semester ? Number(semester) : null;
     const viewerUserId = (req as any).user?.id ? String((req as any).user.id) : null;
-    let result = await getMergedNotesFromDb(dId, semNum, viewerUserId);
+
+    let result = await getCachedPublicJson(`notes:${dId || 'all'}:${semNum ?? 'all'}`, () =>
+      getMergedNotesFromDb(dId, semNum, null)
+    );
 
     if (specialization && String(specialization).toLowerCase() !== 'all') {
       const targetSpec = String(specialization).toLowerCase();
@@ -4348,7 +4493,17 @@ app.get('/api/notes', optionalAuthenticateToken, async (req, res) => {
           n.content.toLowerCase().includes(query)
       );
     }
-    return res.json({ notes: result });
+    const paged = applyOptionalPagination(result, req.query as Record<string, any>);
+    if (!viewerUserId) {
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      return res.json({ notes: paged, total: result.length });
+    }
+    const likedSet = await getLikedNoteIdSetForUser(viewerUserId);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({
+      notes: paged.map((n) => ({ ...n, likedByMe: likedSet.has(n.id) })),
+      total: result.length
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to load notes.' });
   }
@@ -4414,6 +4569,7 @@ app.post('/api/notes/:id/like', authenticateToken, async (req, res) => {
       (existingNote as any).likedByUserIds = nextUsers;
       existingNote.likes = Math.max(nextUsers.length, (Number(existingNote.likes) || 0) + 1);
       await existingNote.save();
+      invalidatePublicCatalogCache();
     }
     return res.json({ likes: Number(existingNote.likes) || 0, likedByMe: true, alreadyLiked });
   }
@@ -4428,6 +4584,7 @@ app.post('/api/notes/:id/like', authenticateToken, async (req, res) => {
         (pdfDoc as any).likedByUserIds = nextUsers;
         (pdfDoc as any).likes = Math.max(nextUsers.length, (Number((pdfDoc as any).likes) || 0) + 1);
         await pdfDoc.save();
+        invalidatePublicCatalogCache();
       }
       return res.json({ likes: Number((pdfDoc as any).likes) || 0, likedByMe: true, alreadyLiked });
     }
@@ -4837,20 +4994,24 @@ app.post('/api/pomodoro/sessions', authenticateToken, async (req, res) => {
 // 6. CAREER ROADMAPS, PROGRESS, STUDY PLANS & RESOURCES
 // ==========================================
 app.get('/api/roadmaps', async (req, res) => {
-  await dbConnectionPromise;
+  if (mongoose.connection.readyState !== 1) await dbConnectionPromise;
   const degreeId = req.query.degree ? normalizeDegreeId(req.query.degree as string) : null;
-  let list: any[] = [];
-  if (mongoose.connection.readyState === 1) {
-    const docs = await CareerRoadmapModel.find().lean();
-    list = docs.map((r: any) => ({ ...r, id: String(r.id || r._id) }));
-  }
-  if (list.length === 0) {
-    list = [...ALL_CAREER_ROADMAPS];
-  }
-  if (degreeId) {
-    list = list.filter((r) => !r.degreeId || r.degreeId === degreeId);
-  }
-  return res.json({ roadmaps: list });
+  const payload = await getCachedPublicJson(`roadmaps:${degreeId || 'all'}`, async () => {
+    let list: any[] = [];
+    if (mongoose.connection.readyState === 1) {
+      const query = degreeId ? { $or: [{ degreeId }, { degreeId: { $exists: false } }, { degreeId: null }] } : {};
+      const docs = await CareerRoadmapModel.find(query).lean();
+      list = docs.map((r: any) => ({ ...r, id: String(r.id || r._id) }));
+    }
+    if (list.length === 0) {
+      list = degreeId
+        ? ALL_CAREER_ROADMAPS.filter((r) => !r.degreeId || r.degreeId === degreeId)
+        : [...ALL_CAREER_ROADMAPS];
+    }
+    return { roadmaps: list };
+  });
+  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+  return res.json(payload);
 });
 
 // ADMIN ROADMAPS CRUD
@@ -5467,7 +5628,9 @@ app.get('/api/resources', async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
     const { degree, specialization, semester, subjectId, subjectName, subjectCode, module, topic, skillLevel, category, type, language, search } = req.query;
-    const docs = await ResourceModel.find().sort({ seededAt: -1, createdAt: -1 }).lean();
+    const docs = await getCachedPublicJson('resources:raw-all', () =>
+      ResourceModel.find().sort({ seededAt: -1, createdAt: -1 }).lean()
+    );
     const list = filterAndRankResources(docs as any[], {
       degree: degree ? String(degree) : undefined,
       specialization: specialization ? String(specialization) : undefined,
@@ -5483,7 +5646,9 @@ app.get('/api/resources', async (req, res) => {
       language: language ? String(language) : undefined,
       search: search ? String(search) : undefined
     });
-    return res.json({ resources: list });
+    const paged = applyOptionalPagination(list, req.query as Record<string, any>);
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+    return res.json({ resources: paged, total: list.length });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to load resources.' });
   }
@@ -5493,7 +5658,9 @@ app.get('/api/resources/recommended', async (req, res) => {
   if (!(await requireDatabase(res))) return;
   try {
     const { degree, specialization, semester, subjectId, subjectName, subjectCode, module, topic, skillLevel, language, limit } = req.query;
-    const docs = await ResourceModel.find().sort({ seededAt: -1, createdAt: -1 }).lean();
+    const docs = await getCachedPublicJson('resources:raw-all', () =>
+      ResourceModel.find().sort({ seededAt: -1, createdAt: -1 }).lean()
+    );
     let ranked = filterAndRankResources(docs as any[], {
       degree: degree ? String(degree) : undefined,
       specialization: specialization ? String(specialization) : undefined,
@@ -7158,8 +7325,10 @@ ${codeBlock}`;
 app.get('/api/coding/problems', async (req, res) => {
   if (!(await requireDatabase(res))) return;
   const { difficulty, category, degreeTrack, search } = req.query;
-  const docs = await ProblemModel.find().sort({ id: 1 }).lean();
-  let list = (docs as any[]).map((p) => sanitizePublicProblem(p));
+  let list = await getCachedPublicJson('coding:problems:public', async () => {
+    const docs = await ProblemModel.find().sort({ id: 1 }).lean();
+    return (docs as any[]).map((p) => sanitizePublicProblem(p));
+  });
 
   if (difficulty && difficulty !== 'all') {
     list = list.filter((p) => String(p.difficulty).toLowerCase() === String(difficulty).toLowerCase());
@@ -7180,7 +7349,9 @@ app.get('/api/coding/problems', async (req, res) => {
     );
   }
 
-  return res.json({ problems: list });
+  const paged = applyOptionalPagination(list, req.query as Record<string, any>);
+  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+  return res.json({ problems: paged, total: list.length });
 });
 
 app.get('/api/coding/progress', authenticateToken, async (req, res) => {
@@ -7864,7 +8035,11 @@ async function connectToDatabase() {
   }
 
   try {
-    await mongoose.connect(mongoUri);
+    await mongoose.connect(mongoUri, {
+      maxPoolSize: 15,
+      serverSelectionTimeoutMS: 8000,
+      socketTimeoutMS: 30000
+    });
     await seedMongoDatabase();
     console.log('MongoDB connection established.');
   } catch (error) {
@@ -7903,7 +8078,8 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     const distIndexPath = path.join(distPath, 'index.html');
-    app.use(express.static(distPath, { maxAge: '1d', index: false }));
+    app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '365d', immutable: true }));
+    app.use(express.static(distPath, { maxAge: '1h', index: false }));
     app.all('/api/*', (_req, res) => {
       return res.status(404).json({ error: 'API endpoint not found.' });
     });
