@@ -174,7 +174,7 @@ export const NotesHub: React.FC<NotesHubProps> = ({
                     {note.subjectName}
                   </span>
                   <span className="shrink-0 rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                    Sem {note.semester} · {note.fileType.toUpperCase()}
+                    Sem {note.semester} · {note.fileType === 'pdf' ? 'Uploaded PDF' : 'Study Guide'}
                   </span>
                 </div>
 
@@ -184,7 +184,11 @@ export const NotesHub: React.FC<NotesHubProps> = ({
 
                 <h3 className="mb-2 line-clamp-2 text-sm font-black text-slate-900 dark:text-white">{note.title}</h3>
                 <p className="mb-4 line-clamp-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                  {note.summary || note.content}
+                  {(note.summary || note.content)
+                    .replace(/```[\s\S]*?```/g, ' ')
+                    .replace(/[#*`_>|]/g, '')
+                    .replace(/\s+/g, ' ')
+                    .trim()}
                 </p>
               </div>
 
@@ -192,6 +196,7 @@ export const NotesHub: React.FC<NotesHubProps> = ({
                 <span className="truncate">
                   {note.authorName}
                   {note.fileSize ? ` · ${note.fileSize}` : ''}
+                  {note.likes > 0 ? ` · ${note.likes} likes` : ''}
                 </span>
                 <div className="flex shrink-0 items-center gap-2">
                   <button

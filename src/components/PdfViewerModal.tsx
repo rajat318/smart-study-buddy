@@ -46,7 +46,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   useEffect(() => {
     setZoomLevel(100);
     setCopied(false);
-    setLiked(false);
+    setLiked(Boolean(note?.likedByMe));
     setPdfError('');
 
     let createdBlobUrl: string | null = null;
@@ -157,10 +157,10 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
       return;
     }
     const element = document.createElement('a');
-    const file = new Blob([note.content], { type: 'text/plain' });
+    const file = new Blob([note.content], { type: 'text/markdown;charset=utf-8' });
     const objectUrl = URL.createObjectURL(file);
     element.href = objectUrl;
-    element.download = `${note.title.replace(/\s+/g, '_')}_Notes.txt`;
+    element.download = `${note.title.replace(/\s+/g, '_')}_StudyGuide.md`;
     document.body.appendChild(element);
     element.click();
     document.body.removeChild(element);
@@ -170,14 +170,19 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-2 backdrop-blur-sm sm:p-4">
       <div className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white text-slate-900 shadow-2xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100">
-        {/* PDF Document Toolbar */}
-        <div className="flex items-center justify-between gap-4 border-b border-slate-800 bg-slate-900 p-4 text-white">
-          <div className="flex min-w-0 items-center gap-3">
+        {/* PDF / Study Guide Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800 bg-slate-900 p-3 text-white sm:flex-nowrap sm:gap-4 sm:p-4">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/20 text-indigo-300">
               <FileText className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="truncate text-sm font-bold text-white">{note.title}</h3>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h3 className="truncate text-sm font-bold text-white">{note.title}</h3>
+                <span className="shrink-0 rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
+                  {note.fileType === 'pdf' ? 'Uploaded PDF Document' : 'Academic Study Guide'}
+                </span>
+              </div>
               <p className="truncate text-[11px] text-slate-300">
                 {note.subjectName} · Sem {note.semester}
                 {note.module ? ` · ${note.module}` : ''}
@@ -186,7 +191,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2">
             {!isPyq && (note.content || note.downloadUrl) && (
               <button
                 type="button"
@@ -206,7 +211,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
               </button>
             )}
 
-            <div className="hidden items-center gap-1 rounded-xl border border-slate-700 bg-slate-800 p-1 md:flex">
+            <div className="flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800 p-1">
               <button
                 type="button"
                 onClick={() => setZoomLevel((z) => Math.max(75, z - 15))}
@@ -273,25 +278,25 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
         <div className="flex flex-1 justify-center overflow-y-auto bg-slate-100 p-3 dark:bg-slate-950 sm:p-6">
           <div
             style={{ fontSize: `${(zoomLevel / 100) * 0.95}rem` }}
-            className="flex w-full max-w-4xl flex-col space-y-5 rounded-2xl border border-slate-200/80 bg-white p-5 text-slate-900 shadow-md dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 sm:p-8"
+            className="flex w-full max-w-4xl flex-col space-y-5 overflow-x-hidden rounded-2xl border border-slate-200/80 bg-white p-4 text-slate-900 shadow-md dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 sm:p-8"
           >
             <div className="border-b border-slate-200 pb-4 dark:border-slate-800">
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="rounded-md border border-indigo-200/80 bg-indigo-50 px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
                   {note.topic}
                 </span>
-                <span className="text-xs text-slate-500 dark:text-slate-400">Date: {note.createdAt}</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">Updated: {note.createdAt}</span>
               </div>
               <h1 className="text-xl font-black text-slate-900 dark:text-white sm:text-2xl">{note.title}</h1>
             </div>
 
             {note.summary && (
-              <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50 p-4 text-xs leading-relaxed text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200">
-                <span className="mb-1 flex items-center gap-1.5 font-bold uppercase tracking-wider text-indigo-950 dark:text-indigo-100">
+              <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/80 p-4 text-xs leading-relaxed text-indigo-950 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-100">
+                <span className="mb-1.5 flex items-center gap-1.5 font-bold uppercase tracking-wider text-indigo-950 dark:text-indigo-100">
                   <BrainCircuit className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                  Document Overview
+                  Study Overview
                 </span>
-                {note.summary}
+                <MarkdownRenderer content={note.summary} />
               </div>
             )}
 
@@ -380,7 +385,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-5 text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+              <div className="overflow-x-hidden rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 sm:p-6">
                 <MarkdownRenderer content={note.content} />
               </div>
             )}
@@ -389,6 +394,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
               {!isPyq ? (
                 <button
                   type="button"
+                  disabled={liked}
                   onClick={() => {
                     if (!liked) {
                       setLiked(true);
@@ -402,7 +408,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                   }`}
                 >
                   <ThumbsUp className={`h-3.5 w-3.5 ${liked ? 'fill-rose-500 text-rose-500' : ''}`} />
-                  <span>{note.likes + (liked ? 1 : 0)} Likes</span>
+                  <span>{Math.max(0, note.likes)} {note.likes === 1 ? 'Like' : 'Likes'}</span>
                 </button>
               ) : (
                 <span className="font-semibold">Previous Year Examination Archive</span>

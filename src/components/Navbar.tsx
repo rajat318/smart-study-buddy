@@ -18,6 +18,7 @@ import {
   Menu
 } from 'lucide-react';
 import { User, Degree, Specialization } from '../types';
+import { SUPPORTED_DEGREES } from '../data/curriculumData';
 import { useTheme } from '../context/ThemeContext';
 
 interface NavbarProps {
@@ -114,13 +115,15 @@ export const Navbar: React.FC<NavbarProps> = ({
               </p>
             </div>
 
-            {/* Program Quick Switcher Button */}
+            {/* Program Quick Switcher Button (Browsing Context) */}
             <button
+              type="button"
               onClick={onOpenDegreeSelector}
               className="ml-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition-all shadow-2xs group"
-              title="Click to change Degree, Branch or Semester"
+              title="Click to switch the degree, specialization, or semester you are currently browsing"
             >
               {getDegreeIcon(selectedDegree.id)}
+              <span className="hidden text-[10px] font-semibold text-slate-500 dark:text-slate-400 xl:inline">Browse:</span>
               <span className="font-extrabold text-indigo-700 dark:text-indigo-300">{selectedDegree.shortName}</span>
               {selectedSpecialization && (
                 <span className="hidden max-w-32 truncate text-[11px] font-semibold text-slate-600 dark:text-slate-400 sm:inline">
@@ -202,7 +205,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span>{user.name}</span>
                   </div>
                   <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
-                    {user.role === 'admin' ? 'Faculty Admin' : `${selectedDegree.shortName} Sem ${user.semester || user.bcaSemester || 1}`}
+                    {user.role === 'admin'
+                      ? 'Faculty Admin'
+                      : `Enrolled: ${SUPPORTED_DEGREES.find((d) => d.id === user.degreeId)?.shortName || selectedDegree.shortName} · Sem ${user.semester || user.bcaSemester || 1}`}
                   </span>
                 </div>
                 <button

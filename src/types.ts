@@ -77,6 +77,8 @@ export interface Note {
   title: string;
   subjectId: string;
   subjectName: string;
+  subjectCode?: string;
+  provider?: string;
   degreeId?: DegreeId;
   specializationId?: string;
   semester: number;
@@ -88,6 +90,7 @@ export interface Note {
   summary?: string;
   flashcards?: Flashcard[];
   likes: number;
+  likedByMe?: boolean;
   downloadUrl?: string;
   authorName: string;
   isVerified?: boolean;
@@ -242,6 +245,8 @@ export interface Quiz {
   title: string;
   subjectId: string;
   subjectName: string;
+  subjectCode?: string;
+  provider?: string;
   degreeId?: DegreeId;
   specializationId?: string;
   semester: number;
@@ -283,6 +288,25 @@ export interface TodoItem {
   sourcePlanTaskKey?: string;
 }
 
+export type TutorMode = 'academic' | 'practical' | 'industry';
+
+export interface TutorCitation {
+  title: string;
+  url: string;
+}
+
+export interface CareerRoadmapMilestone {
+  id: string;
+  title: string;
+  stage?: 'Beginner' | 'Intermediate' | 'Advanced';
+  description: string;
+  resources: string[];
+  projectTask?: string;
+  estimatedHours?: string;
+  learningObjectives?: string[];
+  completed?: boolean;
+}
+
 export interface CareerRoadmap {
   id: string;
   title: string;
@@ -291,16 +315,17 @@ export interface CareerRoadmap {
   summary: string;
   degreeId?: DegreeId;
   estimatedMonths: number;
-  salaryRange: string;
-  demandLevel: 'High' | 'Very High' | 'Explosive';
+  durationAssumptions?: string;
+  salaryRange?: string;
+  demandLevel?: 'High' | 'Very High' | 'Explosive';
+  prerequisites?: string[];
   keySkills: string[];
-  milestones: {
-    id: string;
-    title: string;
-    description: string;
-    resources: string[];
-    completed?: boolean;
-  }[];
+  toolsAndTechnologies?: string[];
+  practicalProjects?: { title: string; summary: string; deliverables: string[] }[];
+  interviewPreparation?: string[];
+  portfolioRecommendations?: string[];
+  realWorldApplications?: string[];
+  milestones: CareerRoadmapMilestone[];
 }
 
 export interface StudyPlanWeek {
@@ -330,6 +355,8 @@ export interface Resource {
   category: 'PDF Note' | 'Book' | 'Lab Manual' | 'PYQ' | 'Video Tutorial' | 'Project Code' | 'Documentation';
   subjectId: string;
   subjectName: string;
+  subjectCode?: string;
+  provider?: string;
   degreeId?: DegreeId;
   specializationId?: string;
   semester: number; // 1 to 8
@@ -343,6 +370,11 @@ export interface Resource {
   playlistUrl?: string;
   embedUrl?: string;
   tags?: string[];
+  module?: string;
+  topics?: string[];
+  skillLevel?: 'Beginner' | 'Intermediate' | 'Advanced';
+  relevanceReason?: string;
+  isExternal?: boolean;
 }
 
 export interface ChatMessage {
@@ -350,6 +382,10 @@ export interface ChatMessage {
   sender: 'user' | 'ai';
   text: string;
   timestamp: string;
+  mode?: TutorMode;
+  grounded?: boolean;
+  groundingNote?: string;
+  citations?: TutorCitation[];
   codeSnippet?: {
     language: string;
     code: string;

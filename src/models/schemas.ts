@@ -82,6 +82,7 @@ export const SubjectSchema = new Schema<ISubjectDocument>({
 export interface INoteDocument extends Omit<NoteType, 'id'>, Document {
   id: string;
   noteId?: string;
+  likedByUserIds?: string[];
   fileUrl?: string;
   uploadedBy?: string;
 }
@@ -103,6 +104,7 @@ export const NoteSchema = new Schema<INoteDocument>({
   summary: { type: String },
   flashcards: Schema.Types.Mixed,
   likes: { type: Number, default: 0 },
+  likedByUserIds: [{ type: String }],
   downloadUrl: { type: String },
   fileUrl: { type: String },
   authorName: { type: String, default: 'Smart Study Buddy Faculty' },
@@ -209,6 +211,8 @@ export interface IPdfNoteDocument extends Document {
   description?: string;
   fileUrl: string;
   fileSize: string;
+  likes?: number;
+  likedByUserIds?: string[];
   uploadedBy: string;
   uploadedAt: Date;
 }
@@ -224,6 +228,8 @@ export const PdfNoteSchema = new Schema<IPdfNoteDocument>(
     description: { type: String, trim: true, default: '' },
     fileUrl: { type: String, required: true },
     fileSize: { type: String, required: true },
+    likes: { type: Number, default: 0 },
+    likedByUserIds: [{ type: String }],
     uploadedBy: { type: String, required: true },
     uploadedAt: { type: Date, default: Date.now }
   },
@@ -826,15 +832,32 @@ export const CareerRoadmapSchema = new Schema<ICareerRoadmapDocument>(
     summary: { type: String, required: true },
     degreeId: { type: String, index: true },
     estimatedMonths: { type: Number, default: 6 },
-    salaryRange: { type: String, default: '₹6 - ₹18 LPA' },
+    durationAssumptions: { type: String },
+    salaryRange: { type: String },
     demandLevel: { type: String, enum: ['High', 'Very High', 'Explosive'], default: 'High' },
+    prerequisites: [{ type: String }],
     keySkills: [{ type: String }],
+    toolsAndTechnologies: [{ type: String }],
+    practicalProjects: [
+      {
+        title: { type: String },
+        summary: { type: String },
+        deliverables: [{ type: String }]
+      }
+    ],
+    interviewPreparation: [{ type: String }],
+    portfolioRecommendations: [{ type: String }],
+    realWorldApplications: [{ type: String }],
     milestones: [
       {
         id: { type: String, required: true },
         title: { type: String, required: true },
+        stage: { type: String, enum: ['Beginner', 'Intermediate', 'Advanced'] },
         description: { type: String, default: '' },
         resources: [{ type: String }],
+        projectTask: { type: String },
+        estimatedHours: { type: String },
+        learningObjectives: [{ type: String }],
         completed: { type: Boolean, default: false }
       }
     ]
