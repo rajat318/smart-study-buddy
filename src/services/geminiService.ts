@@ -63,7 +63,7 @@ export const getGeminiFallbackModelId = (): string | null => {
   const raw = process.env.GEMINI_FALLBACK_MODEL;
   if (raw !== undefined) return raw.trim() || null;
   const primary = getGeminiModelId();
-  return primary === 'gemini-3.6-flash' ? null : 'gemini-3.6-flash';
+  return primary === 'gemini-3.5-flash' ? null : 'gemini-3.5-flash';
 };
 
 export const getGeminiTimeoutMs = (): number => {
@@ -470,7 +470,10 @@ export const sendTutorTurn = async (params: {
           history: mappedHistory,
           config: { systemInstruction, tools: [{ googleSearch: {} }] }
         });
-        response = await groundedChat.sendMessage({ message: userText });
+        response = await withTimeout(
+          groundedChat.sendMessage({ message: userText }),
+          Math.min(getGeminiTimeoutMs(), 12000)
+        );
         citations = extractGroundingCitations(response);
         grounded = citations.length > 0;
         if (grounded) {

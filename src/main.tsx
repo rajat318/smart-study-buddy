@@ -33,6 +33,7 @@ createRoot(document.getElementById('root')!).render(
           <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<StudentLogin />} />
+            <Route path="/admin" element={<Navigate to="/admin/login" replace />} />
             <Route path="/admin/login" element={<AdminLogin />} />
             <Route element={<StudentProtectedRoute />}>
               <Route path="/dashboard" element={<App />} />

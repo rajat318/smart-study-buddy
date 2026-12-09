@@ -126,7 +126,7 @@ export const AdminLayout: React.FC = () => {
 
   const handleLogout = () => {
     localStorage.removeItem('smart-study-buddy-user');
-    navigate('/admin');
+    navigate('/admin/login');
   };
 
   const navGroups: {
