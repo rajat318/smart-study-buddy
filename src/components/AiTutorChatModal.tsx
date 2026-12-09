@@ -1,6 +1,21 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, BrainCircuit, Send, Bot, User, Copy, Check, Loader2 } from 'lucide-react';
-import { ChatMessage, Degree, Specialization } from '../types';
+import {
+  X,
+  BrainCircuit,
+  Send,
+  Bot,
+  User,
+  Copy,
+  Check,
+  Loader2,
+  BookOpen,
+  Wrench,
+  Briefcase,
+  ExternalLink,
+  Globe,
+  Info
+} from 'lucide-react';
+import { ChatMessage, Degree, Specialization, TutorMode } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface AiTutorChatModalProps {
@@ -27,11 +42,13 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
     {
       id: 'msg-1',
       sender: 'ai',
-      text: `Hello! I am your AI Academic Mentor for ${selectedDegree?.shortName || 'University'} (${specName}, Semester ${activeSemester}). Ask me any concept questions, technical code queries, legal sections, design principles, or follow-up questions.`,
+      text: `Hello! I am your context-aware AI Mentor for **${selectedDegree?.shortName || 'University'}** (${specName}, Semester ${activeSemester}).\n\nAsk me about your syllabus subjects, practical programming & project architectures, real-world industry tools, or career & interview preparation. Switch between **Academic**, **Practical**, and **Industry & Career** modes anytime!`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
 
+  const [mode, setMode] = useState<TutorMode>('academic');
+  const [preferredLanguage, setPreferredLanguage] = useState<'auto' | 'english' | 'hindi' | 'bengali'>('auto');
   const [input, setInput] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -42,6 +59,51 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
   }, [messages, loading]);
 
   const getQuickPresets = () => {
+    if (mode === 'practical') {
+      switch (selectedDegree?.id) {
+        case 'law':
+          return [
+            'How are corporate M&A contracts structured in practice?',
+            'Practical checklist for drafting a High Court writ petition',
+            'Real-world legal tech tools used in litigation research'
+          ];
+        case 'multimedia':
+          return [
+            'Production pipeline from Blender sculpting to Unreal Engine 5',
+            'How game studios optimize 3D assets for 60 FPS rendering',
+            'Design system workflow using Figma variables and tokens'
+          ];
+        default:
+          return [
+            'How is Redis caching used in real-world backend APIs with Node.js?',
+            'Compare REST vs WebSockets for live study collaboration apps',
+            'Practical Docker + CI/CD workflow for student full-stack projects'
+          ];
+      }
+    }
+    if (mode === 'industry') {
+      switch (selectedDegree?.id) {
+        case 'law':
+          return [
+            'What skills do corporate law firms look for in final-year interns?',
+            'How to prepare for judicial services vs corporate legal interviews?',
+            'Impact of AI regulation and DPDP Act compliance on legal careers'
+          ];
+        case 'multimedia':
+          return [
+            'What makes a strong 3D & Motion Design portfolio reel for studios?',
+            'Key industry tools for UI/UX product designers vs 3D artists',
+            'How to prepare for technical art & design critique interviews'
+          ];
+        default:
+          return [
+            'What skills matter most for entry-level Backend & AI Engineering roles?',
+            'How do modern AI Engineering teams evaluate RAG systems in production?',
+            'Project ideas + system design topics for campus placements'
+          ];
+      }
+    }
+
     switch (selectedDegree?.id) {
       case 'btech':
         return [
@@ -52,10 +114,10 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
         ];
       case 'law':
         return [
-          'Explain IPC Section 300 exceptions (Murder vs Culpable Homicide)',
+          'Explain IPC / BNS Murder vs Culpable Homicide distinctions',
           'Landmark cases on Basic Structure Doctrine (Kesavananda Bharati)',
           'Essential elements of a valid contract under Indian Contract Act',
-          'How to draft an argument for Moot Court Memorial?'
+          'How to structure an argument for a Moot Court Memorial'
         ];
       case 'multimedia':
         return [
@@ -70,7 +132,7 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
           'Explain C Pointers with dynamic malloc/free code',
           'Write SQL query for 2nd highest salary with subquery',
           'Difference between 2NF and 3NF in DBMS normalization',
-          'How Banker Algorithm prevents Operating System Deadlocks?'
+          'How Banker Algorithm prevents Operating System Deadlocks'
         ];
     }
   };
@@ -103,7 +165,9 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
           degreeName: `${degName} (${selectedDegree?.shortName || ''})`,
           specialization: specName,
           semester: activeSemester,
-          syllabusTopics: syllabusTopics.slice(0, 12)
+          syllabusTopics: syllabusTopics.slice(0, 12),
+          mode,
+          preferredLanguage
         })
       });
 
@@ -119,7 +183,11 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
         id: `ai-${Date.now()}`,
         sender: 'ai',
         text: data.text,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        mode: data.mode || mode,
+        grounded: Boolean(data.grounded),
+        groundingNote: typeof data.groundingNote === 'string' ? data.groundingNote : undefined,
+        citations: Array.isArray(data.citations) ? data.citations : []
       };
 
       setMessages((prev) => [...prev, aiMsg]);
@@ -176,6 +244,50 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
           </button>
         </div>
 
+        {/* Mode & Language Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900/90">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'academic' as const, label: 'Academic Mode', icon: BookOpen },
+              { id: 'practical' as const, label: 'Practical Mode', icon: Wrench },
+              { id: 'industry' as const, label: 'Industry & Career', icon: Briefcase }
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = mode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setMode(item.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-bold transition ${
+                    active
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:border-indigo-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  <Icon className="h-3 w-3" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <Globe className="h-3.5 w-3.5 text-slate-400" />
+            <select
+              value={preferredLanguage}
+              onChange={(e) => setPreferredLanguage(e.target.value as typeof preferredLanguage)}
+              aria-label="Response language"
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <option value="auto">Auto Language</option>
+              <option value="english">English</option>
+              <option value="hindi">Hindi</option>
+              <option value="bengali">Bengali</option>
+            </select>
+          </div>
+        </div>
+
         {/* Preset Query Chips */}
         <div className="scrollbar-none flex items-center gap-2 overflow-x-auto border-b border-slate-200 bg-slate-100 px-4 py-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-950/60">
           <span className="shrink-0 font-bold text-slate-500 dark:text-slate-400">Suggestions:</span>
@@ -217,6 +329,35 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
                     <MarkdownRenderer content={m.text} />
                   ) : (
                     <div className="whitespace-pre-wrap break-words font-sans">{m.text}</div>
+                  )}
+
+                  {isAi && !isErr && m.grounded && m.citations && m.citations.length > 0 && (
+                    <div className="mt-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                      <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        Verified Web Sources
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {m.citations.map((cite, cIdx) => (
+                          <a
+                            key={cIdx}
+                            href={cite.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex max-w-full items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                          >
+                            <span className="truncate max-w-[180px]">{cite.title}</span>
+                            <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {isAi && !isErr && m.groundingNote && (
+                    <div className="mt-2.5 flex items-start gap-1.5 rounded-xl border border-amber-200/80 bg-amber-50/70 px-2.5 py-2 text-[10px] font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+                      <Info className="mt-0.5 h-3 w-3 shrink-0" />
+                      <span>{m.groundingNote}</span>
+                    </div>
                   )}
 
                   <div className="mt-2 flex items-center justify-between gap-4 text-[10px] text-slate-400">
@@ -274,7 +415,13 @@ export const AiTutorChatModal: React.FC<AiTutorChatModalProps> = ({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={`Ask about ${contextSubject} or follow up...`}
+              placeholder={
+                mode === 'practical'
+                  ? `Ask how ${contextSubject} concepts apply in real projects, tools, or code...`
+                  : mode === 'industry'
+                  ? 'Ask about industry skills, career tracks, emerging tech, or interview prep...'
+                  : `Ask about ${contextSubject}, syllabus concepts, or follow up...`
+              }
               className="flex-1 rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white sm:text-sm"
             />
             <button

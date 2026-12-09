@@ -365,18 +365,59 @@ export interface TutorTurnMessage {
   text: string;
 }
 
+export interface TutorTurnCitation {
+  title: string;
+  url: string;
+}
+
+export interface TutorTurnResult {
+  text: string;
+  grounded: boolean;
+  groundingNote?: string;
+  citations: TutorTurnCitation[];
+}
+
+let groundingBackoffUntil = 0;
+
+const extractGroundingCitations = (response: any): TutorTurnCitation[] => {
+  const chunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(chunks)) return [];
+  const seen = new Set<string>();
+  const citations: TutorTurnCitation[] = [];
+  for (const ch of chunks) {
+    const rawUrl = ch?.web?.uri || ch?.retrievedContext?.uri;
+    const rawTitle = ch?.web?.title || ch?.retrievedContext?.title || 'Source';
+    if (typeof rawUrl !== 'string') continue;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      const normalized = parsed.toString();
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      citations.push({
+        title: String(rawTitle).trim().slice(0, 140) || parsed.hostname,
+        url: normalized
+      });
+    } catch {
+      // skip invalid URLs
+    }
+  }
+  return citations.slice(0, 6);
+};
+
 export const sendTutorTurn = async (params: {
   systemInstruction: string;
   history: TutorTurnMessage[];
   message: string;
   dedupeKey?: string;
-}): Promise<string> => {
-  const { systemInstruction, history, message, dedupeKey } = params;
+  enableGrounding?: boolean;
+}): Promise<TutorTurnResult> => {
+  const { systemInstruction, history, message, dedupeKey, enableGrounding = false } = params;
   if (dedupeKey && inflightRequests.has(dedupeKey)) {
-    return (await inflightRequests.get(dedupeKey)) as string;
+    return (await inflightRequests.get(dedupeKey)) as TutorTurnResult;
   }
 
-  const work = (async () => {
+  const work = (async (): Promise<TutorTurnResult> => {
     const ai = getGeminiClient();
 
     const mappedHistory = history
@@ -392,20 +433,68 @@ export const sendTutorTurn = async (params: {
       mappedHistory.shift();
     }
 
-    const response = await executeWithRetry((model) => {
-      const chat = ai.chats.create({
-        model,
-        history: mappedHistory,
-        config: { systemInstruction }
+    const userText = sanitizeAcademicText(message, 4000);
+    let response: any = null;
+    let grounded = false;
+    let groundingNote: string | undefined;
+    let citations: TutorTurnCitation[] = [];
+
+    const groundingAllowed =
+      enableGrounding &&
+      process.env.GEMINI_DISABLE_GROUNDING !== 'true' &&
+      Date.now() >= groundingBackoffUntil;
+
+    if (groundingAllowed) {
+      try {
+        const primary = getGeminiModelId();
+        const groundedChat = ai.chats.create({
+          model: primary,
+          history: mappedHistory,
+          config: { systemInstruction, tools: [{ googleSearch: {} }] }
+        });
+        response = await groundedChat.sendMessage({ message: userText });
+        citations = extractGroundingCitations(response);
+        grounded = citations.length > 0;
+        if (grounded) {
+          groundingNote = `Live web-grounded response (${new Date().toISOString().slice(0, 10)})`;
+        } else {
+          groundingNote = 'General AI model knowledge (no live web citations returned for this query).';
+        }
+      } catch (groundErr: any) {
+        const status = extractHttpStatus(groundErr);
+        if (status === 429 || status === 403 || status === 404 || status === 400) {
+          groundingBackoffUntil = Date.now() + 5 * 60_000;
+        }
+        groundingNote =
+          'Live web search unavailable on the current Gemini quota/plan; answered from general model knowledge without live market lookup.';
+        response = null;
+      }
+    } else if (enableGrounding) {
+      groundingNote =
+        'Live web search is temporarily unavailable; answered from general model knowledge. Verify live market figures independently.';
+    }
+
+    if (!response) {
+      response = await executeWithRetry((model) => {
+        const chat = ai.chats.create({
+          model,
+          history: mappedHistory,
+          config: { systemInstruction }
+        });
+        return chat.sendMessage({ message: userText });
       });
-      return chat.sendMessage({ message: sanitizeAcademicText(message, 4000) });
-    });
+    }
 
     const replyText = response?.text?.trim();
     if (!replyText) {
       throw new AiServiceError(502, 'AI_EMPTY_RESPONSE', 'Gemini AI returned an empty response. Please rephrase your question.');
     }
-    return replyText;
+    return {
+      text: replyText,
+      grounded,
+      groundingNote,
+      citations
+    };
   })();
 
   if (dedupeKey) inflightRequests.set(dedupeKey, work);
